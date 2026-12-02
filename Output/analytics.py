@@ -6,8 +6,12 @@ Reads:  ../bin/Debug/net8.0/OutputFiles/SimulationLog.json
 Writes: ../bin/Debug/net8.0/OutputFiles/SimulationAnalytics.xlsx
 
 Usage:
-    pip install openpyxl
+    pip install openpyxl reportlab matplotlib pypdf
     python analytics.py
+
+Also writes SimulationAnalytics.pdf next to the workbook (see build_pdf_report;
+toggle with BUILD_PDF_REPORT): definitions, summary tables, activity charts.
+The PDF is built in Python and does not need Excel or the VBA post-processor.
 
 Sheets produced:
     1. Definitions          — every metric, what it means, the exact formula.
@@ -60,6 +64,21 @@ ALIGN_TOP_WRAP = Alignment(vertical="top", wrap_text=True)
 # (Excel / LibreOffice / Numbers) at the end of the run. Flip to False to
 # disable the auto-open.
 AUTO_OPEN_RESULT = True
+
+# ── PDF report settings ──────────────────────────────────────────────────────
+# When True, a compact PDF report (SimulationAnalytics.pdf, next to the
+# workbook) is written at the end of every run:
+#   page 1      metric definitions (from the Definitions sheet)
+#   page 2      summary tables: throughput, process durations,
+#               train timeline, OBT / WG formation
+#   pages 3+    activity scatter charts, by track and by length
+# Built in Python from the parsed log -- it does NOT depend on Excel, the
+# .xlsm post-processor or VBA, so it works even where VBA project access is
+# blocked. Needs: pip install reportlab matplotlib pypdf
+BUILD_PDF_REPORT = True
+PDF_PATH = os.path.join(SCRIPT_DIR, "SimulationAnalytics.pdf")
+# Same as Module_PlotActivitiesByTrack.bas (N_LENGTH_BINS).
+PDF_LENGTH_BINS = 5
 
 
 # ── JSON parsing ──────────────────────────────────────────────────────────────
@@ -1694,6 +1713,421 @@ def _open_result_file():
         print(f"  (could not auto-open the file: {e})")
 
 
+# ── PDF report ───────────────────────────────────────────────────────────────
+# Compact PDF built straight from the parsed records (the same data the
+# workbook is built from), so it never depends on Excel having run:
+#   * definitions   -> read from the in-memory Definitions sheet
+#   * tables        -> computed here with the SAME formulas as the workbook's
+#                      Incoming Trains / Wagon Groups / Outbound Trains
+#                      columns (e.g. ITP wait = ITP starts - ITP init)
+#   * charts        -> mirror Module_PlotActivitiesByTrack.bas: one scatter
+#                      per activity type, duration vs start time, grouped by
+#                      track (last segment of the ActivityId) and by length
+#                      (PDF_LENGTH_BINS equal-width bins per activity type).
+
+# Lifecycle order for activity types (tables + charts).
+_PDF_ACTIVITY_ORDER = [
+    "ArrivalDrive", "IncomingTrainPreparation", "PushOff", "PushOffDrive",
+    "Securing", "Coupling", "OutboundTrainPreparation", "DepartureDrive",
+]
+# Same palette as PaletteColor() in Module_PlotActivitiesByTrack.bas.
+_PDF_PALETTE = [
+    "#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b",
+    "#e377c2", "#7f7f7f", "#bcbd22", "#17becf", "#aec7e8", "#ffbb78",
+    "#98df8a", "#ff9896", "#c5b0d5", "#c49c94",
+]
+
+
+def _fmt_hms(seconds):
+    """Seconds -> h:mm:ss (hours may exceed 24); '' for None."""
+    if seconds is None:
+        return ""
+    s = int(round(seconds))
+    sign = "-" if s < 0 else ""
+    s = abs(s)
+    return f"{sign}{s // 3600}:{(s % 3600) // 60:02d}:{s % 60:02d}"
+
+
+def _span_s(start, end):
+    """end - start in seconds, or None if either timestamp is missing
+    (mirrors the IF(AND(ISNUMBER(..),ISNUMBER(..)),..,"") sheet formulas)."""
+    if start is None or end is None:
+        return None
+    return (end - start).total_seconds()
+
+
+def _duration_stats(values):
+    """[n, mean, median, min, max, std] over the non-None values."""
+    from statistics import median
+    v = [x for x in values if x is not None]
+    if not v:
+        return [0, None, None, None, None, None]
+    return [len(v), mean(v), median(v), min(v), max(v),
+            pstdev(v) if len(v) > 1 else 0.0]
+
+
+def _pdf_summary_tables(activities, incoming, wagon_groups, outbound):
+    """Return the four summary tables as (title, headers, rows, group_rows)."""
+    # ── Throughput ───────────────────────────────────────────────────
+    starts = [t["entryToStation"] for t in incoming if t.get("entryToStation")]
+    ends = (starts
+            + [t["pushOffEnds"] for t in incoming if t.get("pushOffEnds")]
+            + [o["depdEnd"] for o in outbound if o.get("depdEnd")])
+    sim_start, sim_end = (min(starts), max(ends)) if starts else (None, None)
+    days = ((sim_end - sim_start).total_seconds() / 86400.0
+            if sim_start and sim_end else 0)
+    n_in = len(incoming)
+    n_in_done = sum(1 for t in incoming if t.get("pushOffEnds"))
+    n_obt = len(outbound)
+    n_obt_dep = sum(1 for o in outbound if o.get("depdEnd"))
+    n_wg = len(wagon_groups)
+    n_wg_dep = sum(1 for w in wagon_groups if w.get("depdEnd"))
+
+    def per_day(n):
+        return f"{n / days:.1f}" if days else ""
+
+    throughput = [
+        ["Simulated period",
+         f"{sim_start:%Y-%m-%d %H:%M} → {sim_end:%Y-%m-%d %H:%M}"
+         if sim_start else "", ""],
+        ["Duration", f"{days:.1f} days" if days else "", ""],
+        ["Inbound trains entered", f"{n_in}", per_day(n_in)],
+        ["Inbound trains pushed off", f"{n_in_done}", per_day(n_in_done)],
+        ["Wagon groups (total)", f"{n_wg}", per_day(n_wg)],
+        ["Wagon groups departed", f"{n_wg_dep}", per_day(n_wg_dep)],
+        ["Outbound trains created", f"{n_obt}", per_day(n_obt)],
+        ["Outbound trains departed", f"{n_obt_dep}", per_day(n_obt_dep)],
+        ["Activities logged", f"{len(activities)}", ""],
+    ]
+
+    def stat_row(label, values, with_std=False):
+        n, m, med, lo, hi, sd = _duration_stats(values)
+        row = [label, str(n)] + [_fmt_hms(x) for x in (m, med, lo, hi)]
+        return row + [_fmt_hms(sd)] if with_std else row
+
+    # ── Process durations (per activity type) ────────────────────────
+    by_type = defaultdict(list)
+    for a in activities:
+        by_type[a["activityType"]].append(a.get("durationSec"))
+    types = ([t for t in _PDF_ACTIVITY_ORDER if t in by_type]
+             + sorted(t for t in by_type if t not in _PDF_ACTIVITY_ORDER))
+    process = [stat_row(t, by_type[t], with_std=True) for t in types]
+
+    # ── Train timeline (Incoming Trains KPI columns M..T) ────────────
+    tl = [
+        ("Entry queue wait",      "entryToStation",    "arrivalDriveStart"),
+        ("Arrival drive",         "arrivalDriveStart", "atArrivalTrack"),
+        ("ITP wait",              "itpInit",           "itpStarts"),
+        ("ITP duration",          "itpStarts",         "itpEnds"),
+        ("PushOff wait",          "pushOffInit",       "pushOffStarts"),
+        ("PushOff duration",      "pushOffStarts",     "pushOffEnds"),
+        ("Total in arrival yard", "atArrivalTrack",    "pushOffEnds"),
+        ("Total in system",       "entryToStation",    "pushOffEnds"),
+    ]
+    timeline = [stat_row(lbl, [_span_s(t.get(a), t.get(b)) for t in incoming])
+                for lbl, a, b in tl]
+
+    # ── OBT / WG formation (Outbound Trains K..O, Wagon Groups M,N,P) ─
+    obt_kpis = [
+        ("OBTP wait",                     "obtpInit",  "obtpStart"),
+        ("OBTP duration",                 "obtpStart", "obtpEnd"),
+        ("DEPD gate wait",                "depdInit",  "depdStart"),
+        ("DEPD duration",                 "depdStart", "depdEnd"),
+        ("Total on classification track", "obtpInit",  "depdEnd"),
+    ]
+    wg_kpis = [
+        ("Time in arrival yard",              "atArrivalTrack",   "pushOffDriveEnd"),
+        ("Time in classification yard",       "pushOffDriveEnd",  "depdEnd"),
+        ("Idle on classification track",      "secCopEnd",        "obtpStart"),
+    ]
+    formation = [["Outbound trains (per OBT)"]]
+    formation += [stat_row(lbl, [_span_s(o.get(a), o.get(b)) for o in outbound])
+                  for lbl, a, b in obt_kpis]
+    formation += [["Wagon groups (per WG)"]]
+    formation += [stat_row(lbl, [_span_s(w.get(a), w.get(b)) for w in wagon_groups])
+                  for lbl, a, b in wg_kpis]
+
+    h5 = ["Metric", "N", "Mean", "Median", "Min", "Max"]
+    return [
+        ("Throughput", ["Metric", "Value", "Per day"], throughput),
+        ("Process durations", ["Activity type", "N", "Mean", "Median",
+                               "Min", "Max", "Std"], process),
+        ("Train timeline (inbound trains)", h5, timeline),
+        ("OBT / WG formation", h5, formation),
+    ], (sim_start, sim_end)
+
+
+def _pdf_chart_groups(activities):
+    """{activityType: {"track": [(label, xs, ys)], "length": [...]}} where
+    xs = start datetimes, ys = duration in minutes. Grouping mirrors
+    Module_PlotActivitiesByTrack.bas (track = last '_' segment of the
+    ActivityId; length = PDF_LENGTH_BINS equal-width bins over that
+    activity type's own min..max length)."""
+    by_type = defaultdict(list)
+    for a in activities:
+        if a.get("startedAt") and a.get("durationSec") is not None:
+            by_type[a["activityType"]].append(a)
+    out = {}
+    for atype, rows in by_type.items():
+        # By track.
+        tracks = defaultdict(list)
+        for a in rows:
+            tracks[(a.get("activityId") or "").split("_")[-1]].append(a)
+        by_track = [(f"Track {k}", [a["startedAt"] for a in v],
+                     [a["durationSec"] / 60 for a in v])
+                    for k, v in sorted(tracks.items())]
+        # By length.
+        lens = [a["length"] for a in rows if a.get("length") is not None]
+        bins = defaultdict(list)
+        lo, hi = (min(lens), max(lens)) if lens else (0, 0)
+        w = (hi - lo) / PDF_LENGTH_BINS if hi > lo else 0
+        for a in rows:
+            L = a.get("length")
+            if L is None:
+                b = PDF_LENGTH_BINS                       # "(no length)"
+            elif w == 0:
+                b = 0
+            else:
+                b = min(max(int((L - lo) / w), 0), PDF_LENGTH_BINS - 1)
+            bins[b].append(a)
+
+        def bin_label(b):
+            if b >= PDF_LENGTH_BINS:
+                return "(no length)"
+            if w == 0:
+                return f"{lo:.0f} m"
+            return f"{lo + b * w:.0f}–{lo + (b + 1) * w:.0f} m"
+
+        by_length = [(bin_label(b), [a["startedAt"] for a in v],
+                      [a["durationSec"] / 60 for a in v])
+                     for b, v in sorted(bins.items())]
+        out[atype] = {"track": by_track, "length": by_length}
+    return out
+
+
+def _pdf_chart_pages(groups, pdf_path, page_in):
+    """Two views (by track, by length) x all activity types, 4 per page."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.dates as mdates
+    import matplotlib.pyplot as plt
+    from matplotlib.backends.backend_pdf import PdfPages
+
+    plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 7,
+                         "axes.titlesize": 8.5, "axes.titleweight": "bold",
+                         "legend.fontsize": 6, "pdf.fonttype": 42})
+    types = ([t for t in _PDF_ACTIVITY_ORDER if t in groups]
+             + sorted(t for t in groups if t not in _PDF_ACTIVITY_ORDER))
+    with PdfPages(pdf_path) as pdf:
+        for mode, mode_label in (("track", "by track"), ("length", "by length")):
+            pages = (len(types) + 3) // 4
+            for p in range(pages):
+                fig, axs = plt.subplots(2, 2, figsize=page_in)
+                head = f"Activity durations {mode_label} — duration (min) vs start time"
+                if pages > 1:
+                    head += f"  ({p + 1}/{pages})"
+                fig.suptitle(head, fontsize=11, fontweight="bold",
+                             x=0.04, ha="left", y=0.975)
+                chunk = types[p * 4:(p + 1) * 4]
+                for ax, atype in zip(axs.flat, chunk):
+                    series = groups[atype][mode]
+                    for i, (label, xs, ys) in enumerate(series):
+                        ax.scatter(xs, ys, s=6, color=_PDF_PALETTE[i % len(_PDF_PALETTE)],
+                                   label=label, linewidths=0, alpha=0.85)
+                    n = sum(len(xs) for _, xs, _ in series)
+                    ax.set_title(f"{atype}  (n={n})", loc="left")
+                    ax.set_ylabel("Duration (min)")
+                    ax.set_ylim(bottom=0)
+                    ax.grid(True, color="#e3e3e3", linewidth=0.5)
+                    ax.set_axisbelow(True)
+                    for side in ("top", "right"):
+                        ax.spines[side].set_visible(False)
+                    loc = mdates.AutoDateLocator(maxticks=8)
+                    ax.xaxis.set_major_locator(loc)
+                    ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(loc))
+                    ax.legend(loc="upper left", bbox_to_anchor=(1.0, 1.0),
+                              frameon=False, handletextpad=0.2,
+                              borderaxespad=0.3, markerscale=1.5,
+                              ncol=2 if len(series) > 14 else 1)
+                for ax in list(axs.flat)[len(chunk):]:
+                    ax.set_visible(False)
+                fig.tight_layout(rect=(0.02, 0.02, 0.98, 0.95),
+                                 w_pad=2.5, h_pad=1.8)
+                pdf.savefig(fig)
+                plt.close(fig)
+
+
+def build_pdf_report(wb, activities, incoming, wagon_groups, outbound,
+                     pdf_path=None):
+    """Write the compact PDF report. `wb` is the in-memory openpyxl workbook
+    (only its Definitions sheet is read); everything else comes from the
+    parsed records. Returns the path written."""
+    import tempfile
+    from xml.sax.saxutils import escape
+
+    import matplotlib
+    from pypdf import PdfWriter
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+    from reportlab.platypus import (PageBreak, Paragraph, SimpleDocTemplate,
+                                    Spacer, Table, TableStyle)
+
+    pdf_path = pdf_path or PDF_PATH
+    # DejaVu Sans ships with matplotlib and covers →, ≈, −, — etc.
+    font_dir = os.path.join(matplotlib.get_data_path(), "fonts", "ttf")
+    pdfmetrics.registerFont(TTFont("DejaVu", os.path.join(font_dir, "DejaVuSans.ttf")))
+    pdfmetrics.registerFont(TTFont("DejaVu-Bold", os.path.join(font_dir, "DejaVuSans-Bold.ttf")))
+    F, FB = "DejaVu", "DejaVu-Bold"
+
+    page = landscape(A4)
+    margin = 12 * mm
+    usable_w = page[0] - 2 * margin
+    navy = colors.HexColor("#305496")
+    band = colors.HexColor("#e8edf6")
+    st_cell = ParagraphStyle("cell", fontName=F, fontSize=7, leading=8.4)
+    st_cell_b = ParagraphStyle("cellb", parent=st_cell, fontName=FB)
+    st_h1 = ParagraphStyle("h1", fontName=FB, fontSize=13, leading=16, spaceAfter=4)
+    st_h2 = ParagraphStyle("h2", fontName=FB, fontSize=9.5, leading=12,
+                           spaceAfter=3, textColor=navy)
+    st_note = ParagraphStyle("note", fontName=F, fontSize=7, leading=9,
+                             textColor=colors.HexColor("#555555"))
+
+    def P(text, style=st_cell):
+        return Paragraph(escape(str(text if text is not None else "")), style)
+
+    base_style = [
+        ("FONT", (0, 0), (-1, -1), F, 7),
+        ("FONT", (0, 0), (-1, 0), FB, 7),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("BACKGROUND", (0, 0), (-1, 0), navy),
+        ("LINEBELOW", (0, 1), (-1, -1), 0.25, colors.HexColor("#d0d0d0")),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("TOPPADDING", (0, 0), (-1, -1), 1.6),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 1.6),
+        ("LEFTPADDING", (0, 0), (-1, -1), 3),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+    ]
+
+    tables, (sim_start, sim_end) = _pdf_summary_tables(
+        activities, incoming, wagon_groups, outbound)
+    run_label = (f"Simulated period {sim_start:%Y-%m-%d %H:%M} → "
+                 f"{sim_end:%Y-%m-%d %H:%M}" if sim_start else "")
+
+    story = []
+    # ── Page 1: metric definitions ──────────────────────────────────────
+    # Rows from the Definitions sheet, minus the blocks that describe
+    # workbook tabs / raw-sheet columns rather than metrics. The
+    # "(hh:mm:ss)" unit suffix is dropped: every duration in the PDF is
+    # h:mm:ss.
+    skip_sections = ("sheets overview", "activities (raw) reference")
+    story.append(Paragraph("Simulation Analytics — Metric definitions", st_h1))
+    if run_label:
+        story += [Paragraph(escape(run_label), st_note), Spacer(1, 3)]
+    ws = wb["Definitions"]
+    data = [[P(c.value, st_cell_b) for c in ws[1][:3]]]
+    style = list(base_style)
+    skip = False
+    for row in ws.iter_rows(min_row=2, max_col=3, values_only=True):
+        metric, definition, formula = (list(row) + [None, None, None])[:3]
+        if not metric:
+            continue
+        metric = str(metric).replace(" (hh:mm:ss)", "")
+        if metric.startswith("—"):
+            skip = any(s in metric.lower() for s in skip_sections)
+            if skip:
+                continue
+            data.append([P(metric.strip("— ").strip(), st_cell_b), "", ""])
+            i = len(data) - 1
+            style += [("SPAN", (0, i), (-1, i)), ("BACKGROUND", (0, i), (-1, i), band)]
+        elif not skip:
+            data.append([P(metric, st_cell_b), P(definition), P(formula)])
+    tbl = Table(data, colWidths=[usable_w * f for f in (0.20, 0.47, 0.33)],
+                repeatRows=1)
+    tbl.setStyle(TableStyle(style))
+    story += [tbl, PageBreak()]
+
+    # ── Page 2: summary tables, two columns ─────────────────────────────
+    col_w = usable_w / 2 - 6 * mm
+    blocks = []
+    for title, headers, rows in tables:
+        first_w = 0.36 if len(headers) > 3 else 0.46
+        rest = (col_w * (1 - first_w)) / (len(headers) - 1)
+        data = [headers]
+        tstyle = list(base_style) + [("ALIGN", (1, 0), (-1, -1), "RIGHT")]
+        for r in rows:
+            data.append(r + [""] * (len(headers) - len(r)))
+            if len(r) == 1:                     # group label row
+                i = len(data) - 1
+                tstyle += [("SPAN", (0, i), (-1, i)),
+                           ("BACKGROUND", (0, i), (-1, i), band),
+                           ("FONT", (0, i), (-1, i), FB, 7)]
+        t = Table(data, colWidths=[col_w * first_w] + [rest] * (len(headers) - 1))
+        t.setStyle(TableStyle(tstyle))
+        blocks.append([Paragraph(escape(title), st_h2), t, Spacer(1, 10)])
+    story.append(Paragraph("Summary tables", st_h1))
+    story += [Paragraph("Durations in h:mm:ss. N = instances with both "
+                        "timestamps present.", st_note), Spacer(1, 4)]
+    grid = Table([[blocks[0] + blocks[1], blocks[2] + blocks[3]]],
+                 colWidths=[usable_w / 2] * 2)
+    grid.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"),
+                              ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                              ("RIGHTPADDING", (0, 0), (-1, -1), 6 * mm)]))
+    story.append(grid)
+
+    def on_page(canvas, doc):
+        canvas.saveState()
+        canvas.setFont(F, 6.5)
+        canvas.setFillColor(colors.HexColor("#888888"))
+        canvas.drawString(margin, 6 * mm, "Wiener Neustadt shunting yard — "
+                          "simulation analytics")
+        canvas.drawRightString(page[0] - margin, 6 * mm, f"Page {doc.page}")
+        canvas.restoreState()
+
+    tmp = tempfile.mkdtemp(prefix="simpdf_")
+    tables_pdf = os.path.join(tmp, "tables.pdf")
+    charts_pdf = os.path.join(tmp, "charts.pdf")
+    SimpleDocTemplate(tables_pdf, pagesize=page, leftMargin=margin,
+                      rightMargin=margin, topMargin=margin, bottomMargin=margin,
+                      ).build(story, onFirstPage=on_page, onLaterPages=on_page)
+
+    # ── Pages 3+: activity charts ───────────────────────────────────────
+    _pdf_chart_pages(_pdf_chart_groups(activities), charts_pdf,
+                     (page[0] / 72, page[1] / 72))
+
+    writer = PdfWriter()
+    writer.append(tables_pdf)
+    writer.append(charts_pdf)
+    writer.add_metadata({"/Title": "Simulation Analytics"})
+    writer.compress_identical_objects()
+    with open(pdf_path, "wb") as f:
+        writer.write(f)
+    print(f"Wrote:   {pdf_path}  ({len(writer.pages)} pages)")
+    return pdf_path
+
+
+def _maybe_build_pdf_report(wb, activities, incoming, wagon_groups, outbound):
+    """Build the PDF if enabled. Failures are reported in full but never
+    stop the run (the workbook is already written)."""
+    if not BUILD_PDF_REPORT:
+        return
+    try:
+        build_pdf_report(wb, activities, incoming, wagon_groups, outbound)
+    except ImportError as e:
+        print(f"PDF report NOT written — missing package '{e.name}'. "
+              "Run: pip install reportlab matplotlib pypdf")
+    except PermissionError:
+        print(f"PDF report NOT written — {PDF_PATH} is open in another "
+              "program. Close it and re-run.")
+    except Exception:  # noqa: BLE001 — report, don't crash the run
+        import traceback
+        print("PDF report NOT written — error:")
+        traceback.print_exc()
+
+
 # ── Main ──────────────────────────────────────────────────────────────────────
 def main():
     print(f"Reading: {LOG_PATH}")
@@ -1733,6 +2167,11 @@ def main():
     os.makedirs(os.path.dirname(OUT_PATH), exist_ok=True)
     wb.save(OUT_PATH)
     print(f"Wrote:   {OUT_PATH}")
+
+    # Compact PDF report (definitions, summary tables, activity charts).
+    # Built from the parsed data, independent of Excel / the VBA step.
+    _maybe_build_pdf_report(wb, activities, incoming_trains,
+                            wagon_groups, outbound_trains)
 
     # Windows-only: convert .xlsx → .xlsm + import .bas modules so the
     # user gets a macro-enabled file ready to go. Silently skipped on
