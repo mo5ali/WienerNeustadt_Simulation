@@ -11,9 +11,27 @@ namespace WienerNeustadtSimulation.Models
 {
     public class PushOffActivity : Activity
     {
-        public override int RequiredWorkers => 3;
-        public override bool RequiresLocomotive => false; // Loco is carried over from ITP via AllocatedLocoIds
+        // Push-off crew [4]: 1 uncoupler (decoupling rod / lever) + 1 switch
+        // shunter. (Was 3.) See Models/ProcessTimes.cs.
+        public override int RequiredWorkers => ProcessTimes.PushOffWorkers;
+        // Normal push-off: false — the loco is carried over from ITP via
+        // AllocatedLocoIds. Residual push-off (cuts that had to wait on the
+        // arrival track for a classification track, see ResidualWagonGroupIds):
+        // true — the ITP loco has long gone, so a shunting loco is requested
+        // and the push-off only commences once it has arrived.
+        public override bool RequiresLocomotive => _needsOwnLoco;
+        private readonly bool _needsOwnLoco;
         public override double BaseSecondsPerMeter => 8.0;
+
+        // True for a residual push-off (see above). Used for logging.
+        public bool IsResidual => _needsOwnLoco;
+
+        // BUG FIX (Dec 2026) for the "skipped wagon groups" issue: a cut whose
+        // destination gets no classification track at push time is no longer
+        // dropped from the simulation. It stays on the arrival track; its WG ids
+        // are collected here in train order, and ArrivalCU starts a residual
+        // push-off for them once a classification track frees up.
+        public List<string> ResidualWagonGroupIds { get; } = new List<string>();
 
         // The loco finishes its job when the push-off is complete and must go back to the pool.
         public override bool LocoStaysWithEntity => false;
@@ -83,7 +101,8 @@ namespace WienerNeustadtSimulation.Models
         private const double PUSH_LENGTH_PENALTY_S_PER_M = 0.2;
 
         private List<WagonGroupPush> _pushGroups = new List<WagonGroupPush>();
-        private int _completedPushes = 0;
+        private int _completedPushes = 0;   // groups handled (pushed or left waiting)
+        private int _drivesExecuted = 0;    // groups actually driven to a track
         private readonly SimulationEngine _engine;
         private readonly Dictionary<string, WagonGroupDto> _wagonGroupData;
         private readonly ClassificationControlUnit _classificationControl;
@@ -105,9 +124,11 @@ namespace WienerNeustadtSimulation.Models
             SimulationEngine engine,
             Dictionary<string, WagonGroupDto> wagonGroupData,
             ClassificationControlUnit classificationControl,
-            Func<string, Track?> resolveTrackForDestination)
+            Func<string, Track?> resolveTrackForDestination,
+            bool needsOwnLoco = false)
             : base("PushOff", trainId, trainLength, fromLocation, area, "ArrivalCU", requestedAt)
         {
+            _needsOwnLoco = needsOwnLoco;
             WagonGroupIds = wagonGroupIds ?? new List<string>();
             _engine = engine;
             _wagonGroupData = wagonGroupData;
@@ -153,8 +174,17 @@ namespace WienerNeustadtSimulation.Models
             var destinationTrack = _resolveTrackForDestination(group.DestinationName);
             if (destinationTrack == null)
             {
-                Console.WriteLine($"{_engine.Now:dd/MM/yyyy-HH:mm:ss.ff} | PushOff: ERROR — no track available for destination '{group.DestinationName}', skipping group [{combinedId}]");
-                SimulationLogger.Instance.LogWagonGroupEvent(combinedId, "PushSkipped_NoTrack", _engine.Now, group.DestinationName);
+                // No free classification track: the cut stays on the arrival
+                // track and waits (residual) instead of being dropped.
+                // MODELLING ASSUMPTION: the remaining cuts behind it can still
+                // be pushed in this push-off (the crew sets the waiting cut
+                // aside on the arrival track); no extra time is charged for that.
+                Console.WriteLine($"{_engine.Now:dd/MM/yyyy-HH:mm:ss.ff} | PushOff: no classification track for destination '{group.DestinationName}' — cut [{combinedId}] stays on arrival track {Location} and waits");
+                foreach (var wgId in group.WagonGroupIds)
+                {
+                    ResidualWagonGroupIds.Add(wgId);
+                    SimulationLogger.Instance.LogWagonGroupEvent(wgId, "WaitingForClassificationTrack", _engine.Now, group.DestinationName);
+                }
                 _completedPushes++;
                 ExecuteNextPush();
                 return;
@@ -190,14 +220,39 @@ namespace WienerNeustadtSimulation.Models
             // Duration = travel time over the two-leg distance, plus a small
             // length penalty for the cut being pushed (group.TotalLength only,
             // not the whole train — see PUSH_LENGTH_PENALTY_S_PER_M).
-            var pushDuration = driveActivity.CalculateDrivingDuration(distanceMeters)
+            // Random-number key for this cut (CRN): its first wagon group, which
+            // is the same physical cut in every scenario.
+            string cutKey = group.WagonGroupIds[0];
+
+            var driveDuration = driveActivity.CalculateDrivingDuration(distanceMeters)
                 + TimeSpan.FromSeconds(group.TotalLength * PUSH_LENGTH_PENALTY_S_PER_M);
+            // Stochastic mode: × DRIVE factor. Deterministic: unchanged.
+            driveDuration = ProcessTimes.Sample(ProcessKey.PUSHOFF_DRIVE, driveDuration, cutKey);
+
+            // Uncoupling at the decoupling point (see Models/ProcessTimes.cs):
+            //   Base:  0 s — bracket lifted off with the decoupling rod while moving [4]
+            //   DAC 4: 7.5 s — a person steps in and pulls the lever [1]
+            //   DAC 5: 0 s — uncoupled remotely [1][5]
+            double uncouplingSeconds = ProcessTimes.Sample(ProcessKey.PUSHOFF_UNCOUPLING,
+                ProcessTimes.PushOffUncouplingS, cutKey);
+
+            // Route switching: one penalty per zigzag, i.e. for every push-off
+            // drive except the first (number of drives − 1 in total).
+            // (Counts drives actually made, so a cut left waiting on the arrival
+            // track does not add a zigzag. Identical to the old behaviour when
+            // no cut waits.)
+            double switchingSeconds = _drivesExecuted > 0
+                ? ProcessTimes.Sample(ProcessKey.PUSHOFF_ROUTE_SWITCHING, ProcessTimes.PushOffRouteSwitchingS, cutKey)
+                : 0.0;
+
+            var pushDuration = driveDuration + TimeSpan.FromSeconds(uncouplingSeconds + switchingSeconds);
 
             driveActivity.MarkCommenced(_engine.Now);
             driveActivity.ScheduledCompletionAt = _engine.Now.Add(pushDuration);
 
-            Console.WriteLine($"{_engine.Now:dd/MM/yyyy-HH:mm:ss.ff} | PushOff drive: {distanceMeters:F0}m {pushDuration.TotalSeconds:F0}s, {EntityId} ({group.DestinationName}) to track {destinationTrack.RealLifeID}");
+            Console.WriteLine($"{_engine.Now:dd/MM/yyyy-HH:mm:ss.ff} | PushOff drive: {distanceMeters:F0}m {pushDuration.TotalSeconds:F0}s (drive {driveDuration.TotalSeconds:F0}s + uncouple {uncouplingSeconds:F0}s + switch {switchingSeconds:F0}s), {EntityId} ({group.DestinationName}) to track {destinationTrack.RealLifeID}");
             SimulationLogger.Instance.LogWagonGroupEvent(combinedId, "PushingToTrack", _engine.Now, destinationTrack.RealLifeID);
+            _drivesExecuted++;
 
             _engine.Schedule(
                 _engine.Now.Add(pushDuration),
@@ -233,7 +288,9 @@ namespace WienerNeustadtSimulation.Models
                     id: wgId,
                     length: wgData.Length ?? 0,
                     destination: wgData.Destination ?? "Unknown",
-                    wagonIds: new List<string>()
+                    // Carry the wagon ids through so OutboundTrain.TotalWagonCount
+                    // is correct (OBTP inspection is per wagon).
+                    wagonIds: wgData.WagonIds != null ? new List<string>(wgData.WagonIds) : new List<string>()
                 );
 
                 wagonGroup.CurrentTrackId = group.DestinationTrack.RealLifeID;

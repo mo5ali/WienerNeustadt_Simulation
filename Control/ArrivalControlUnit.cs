@@ -36,6 +36,24 @@ namespace WienerNeustadtSimulation.Control
         // the train for sorting (more cuts = more places to detach).
         private readonly Dictionary<string, int> _trainSeparationJoints = new();
 
+        // Wagon groups left on an arrival track because no classification track
+        // was free at push time (bug fix for the old "skipped WG" behaviour).
+        // One entry per train, FIFO. A residual push-off is started for an
+        // entry once a classification track frees up (see
+        // OnClassificationTrackFreed / TryStartResidualPushOffs).
+        private class ResidualCut
+        {
+            public Train Train = null!;
+            public Track ArrivalTrack = null!;
+            public List<string> WagonGroupIds = new();
+            public DateTime WaitingSince;
+            public bool PushOffRequested;
+        }
+        private readonly List<ResidualCut> _residuals = new();
+
+        // Number of WGs currently waiting on arrival tracks (for the console summary).
+        public int WaitingResidualWagonGroups => _residuals.Sum(r => r.WagonGroupIds.Count);
+
         public ArrivalControlUnit(
             SimulationEngine engine,
             ClassificationControlUnit classificationControl,
@@ -387,18 +405,17 @@ namespace WienerNeustadtSimulation.Control
                         }
                     }
 
-                    // No free classification track exists right now. Don't crash —
-                    // log a clear error to console and CSV, skip the WG, and let
-                    // the rest of the sort continue. The skipped WG won't be
-                    // included in this train's PushOff (it's effectively stuck on
-                    // the arrival track) and will need ops attention. This is
-                    // rare — if you're hitting it often, you've either run out
-                    // of classification tracks for the workload, or the
-                    // classification-side Reserved flags aren't being released
-                    // fast enough by departing OBTs.
+                    // No free classification track exists right now. The WG is
+                    // NOT dropped any more (bug fix Dec 2026): it stays in the
+                    // push-off list, and PushOffActivity resolves its track
+                    // again at push time (late binding). If there is still no
+                    // track then, the cut waits on the arrival track and gets a
+                    // residual push-off once a classification track frees up.
+                    // The ClassificationTrackUnavailable event is kept as an
+                    // informational marker (sort-time shortage).
                     if (classificationTrack == null)
                     {
-                        Console.WriteLine($"{_engine.Now:dd/MM/yyyy-HH:mm:ss.ff} | SORTING: ERROR — no free classification track for destination '{destination}'; WG {wgId} of train {train.ID} will be skipped");
+                        Console.WriteLine($"{_engine.Now:dd/MM/yyyy-HH:mm:ss.ff} | SORTING: no free classification track for destination '{destination}' yet; WG {wgId} of train {train.ID} is re-checked at push-off time");
                         SimulationLogger.Instance.LogTrainEvent(train.ID, "ClassificationTrackUnavailable", _engine.Now, $"{destination} (wg={wgId})");
                         sortingOutputs.Add($"[{wgId} → {destination} → UNASSIGNED]");
                         continue; // skip this WG, don't write a null into the map
@@ -465,20 +482,6 @@ namespace WienerNeustadtSimulation.Control
             foreach (var worker in allocatedWorkers)
                 workerMultipliers[worker.Id] = _resourceControl.GetWorkerTimeMultiplierForActivity(worker, activity.ActivityType);
 
-            // ITP duration now has a train-length walk term driven by the
-            // allocated workers' station walking speed. Feed the average of the
-            // allocated workers' MovementSpeedMetersPerMinute to the activity
-            // before computing the duration.
-            if (activity is ManipulationActivity manip && activity.ActivityType == "IncomingTrainPreparation")
-            {
-                var walkSpeeds = allocatedWorkers
-                    .Select(w => w.MovementSpeedMetersPerMinute ?? 0.0)
-                    .Where(s => s > 0)
-                    .ToList();
-                if (walkSpeeds.Count > 0)
-                    manip.WalkingSpeedMetersPerMinute = walkSpeeds.Average();
-            }
-
             // Duration must be computed BEFORE MarkCommenced so the Started log carries
             // the calculated duration / worker multiplier.
             var duration = activity.CalculateDuration(workerMultipliers);
@@ -487,7 +490,7 @@ namespace WienerNeustadtSimulation.Control
 
             Console.WriteLine($"{_engine.Now:dd/MM/yyyy-HH:mm:ss.ff} | ArrivalCU: Commence '{activity.ActivityId}'");
             SimulationLogger.Instance.LogTrainEvent(train.ID, "PreparationStarted", _engine.Now);
-            Console.WriteLine($"{_engine.Now:dd/MM/yyyy-HH:mm:ss.ff} | ArrivalCU: length={activity.EntityLength:F1}m base={activity.BaseSecondsPerMeter:F1}s/m avgMult={activity.AverageWorkerMultiplier:F2} dur={duration.TotalMinutes:F1}min");
+            Console.WriteLine($"{_engine.Now:dd/MM/yyyy-HH:mm:ss.ff} | ArrivalCU: length={activity.EntityLength:F1}m joints={(activity as ManipulationActivity)?.SeparationJoints ?? 0} avgMult={activity.AverageWorkerMultiplier:F2} dur={duration.TotalMinutes:F1}min");
 
             _engine.Schedule(
                 _engine.Now.Add(duration),
@@ -520,27 +523,70 @@ namespace WienerNeustadtSimulation.Control
 
         private void RequestPushOff(Train train, Track arrivalTrack, Activity itpActivity)
         {
-            var wagonGroupToTrackMap = _trainWagonGroupMaps.ContainsKey(train.ID)
-                ? _trainWagonGroupMaps[train.ID]
-                : new Dictionary<string, Track>();
+            // All WGs of the train go into the push-off (bug fix Dec 2026: WGs
+            // that found no classification track at sort time are no longer
+            // dropped here). Tracks are resolved per cut at push time; a cut
+            // that still finds no track stays on the arrival track as a
+            // residual (see PushOffActivity.ResidualWagonGroupIds).
+            var unassignedAtSort = _trainWagonGroupMaps.TryGetValue(train.ID, out var map)
+                ? train.WagonGroupIds.Where(id => !map.ContainsKey(id)).ToList()
+                : new List<string>();
+            if (unassignedAtSort.Count > 0)
+                Console.WriteLine($"{_engine.Now:dd/MM/yyyy-HH:mm:ss.ff} | ArrivalCU: PushOff for train {train.ID} includes WGs without a sort-time track [{string.Join(",", unassignedAtSort)}] — resolved again at push time");
 
-            // Defensive filter: if RunSortingMethod skipped any WG due to no
-            // free classification track, that WG won't be in the map and would
-            // KeyNotFoundException inside PushOffActivity. Drop those WGs from
-            // the push-off list so the rest of the train can still be processed.
-            var pushableWagonGroupIds = train.WagonGroupIds
-                .Where(wgId => wagonGroupToTrackMap.ContainsKey(wgId))
-                .ToList();
-            if (pushableWagonGroupIds.Count < train.WagonGroupIds.Count)
+            // If not a single cut can get a classification track right now (no
+            // destination of this train is mapped and no track is free), a
+            // push-off would claim crew + passage track and move nothing. The
+            // whole train then waits on the arrival track as a residual
+            // instead, and the ITP loco goes back to the shunting pool.
+            bool anyCutHasTrack = train.WagonGroupIds.Any(id =>
+                    _wagonGroupData.TryGetValue(id, out var wgd) && !string.IsNullOrEmpty(wgd?.Destination)
+                    && _destinationToTrackMap.ContainsKey(wgd!.Destination!))
+                || _classificationTracks.Any(t => t.CurrentOccupancies.Count == 0 && !t.Reserved);
+            if (!anyCutHasTrack)
             {
-                var skipped = string.Join(",", train.WagonGroupIds.Where(id => !wagonGroupToTrackMap.ContainsKey(id)));
-                Console.WriteLine($"{_engine.Now:dd/MM/yyyy-HH:mm:ss.ff} | ArrivalCU: PushOff for train {train.ID} excludes unassigned WGs [{skipped}]");
+                foreach (var locoId in itpActivity.AllocatedLocoIds)
+                    _resourceControl.ReturnLoco(locoId);
+                itpActivity.AllocatedLocoIds.Clear();
+
+                var waiting = train.WagonGroupIds
+                    .Where(id => _wagonGroupData.TryGetValue(id, out var wgd) && !string.IsNullOrEmpty(wgd?.Destination))
+                    .ToList();
+                foreach (var wgId in waiting)
+                    SimulationLogger.Instance.LogWagonGroupEvent(wgId, "WaitingForClassificationTrack", _engine.Now, _wagonGroupData[wgId].Destination ?? "");
+                _residuals.Add(new ResidualCut
+                {
+                    Train = train,
+                    ArrivalTrack = arrivalTrack,
+                    WagonGroupIds = waiting,
+                    WaitingSince = _engine.Now,
+                });
+                SimulationLogger.Instance.LogTrainEvent(train.ID, "WaitingForClassificationTrack", _engine.Now,
+                    $"{waiting.Count} WGs: {string.Join(",", waiting)}");
+                Console.WriteLine($"{_engine.Now:dd/MM/yyyy-HH:mm:ss.ff} | ArrivalCU: train {train.ID}: no classification track for any cut — whole train ({waiting.Count} WG(s)) waits on arrival track {arrivalTrack.RealLifeID}");
+                return;
             }
+
+            // Hand over the loco that stayed allocated on the ITP activity.
+            // LocoStaysWithEntity=true on ManipulationActivity(ITP) guaranteed
+            // Release() left AllocatedLocoIds intact for exactly this hand-off.
+            SubmitPushOff(train, arrivalTrack, train.WagonGroupIds.ToList(),
+                          handedOverLocoIds: itpActivity.AllocatedLocoIds);
+        }
+
+        // Builds, wires and submits one push-off. Used for the normal push-off
+        // (loco handed over from ITP) and for residual push-offs (cuts that had
+        // to wait for a classification track; handedOverLocoIds == null → a
+        // shunting loco is requested from the pool).
+        private void SubmitPushOff(Train train, Track arrivalTrack, List<string> wagonGroupIds,
+                                   List<string>? handedOverLocoIds)
+        {
+            bool isResidual = handedOverLocoIds == null;
 
             var pushOffActivity = new PushOffActivity(
                 trainId: train.ID,
                 trainLength: train.Length,
-                wagonGroupIds: pushableWagonGroupIds,
+                wagonGroupIds: wagonGroupIds,
                 fromLocation: arrivalTrack.RealLifeID,
                 area: arrivalTrack.Area,
                 requestedAt: _engine.Now,
@@ -551,25 +597,26 @@ namespace WienerNeustadtSimulation.Control
                 // sub-drive so a destination committed to an OBT mid-PushOff
                 // (or between sort time and push time) reroutes new WGs to a
                 // fresh track instead of piling onto the now-committed one.
-                resolveTrackForDestination: ResolveTrackForDestination
+                resolveTrackForDestination: ResolveTrackForDestination,
+                needsOwnLoco: isResidual
             );
 
-            // Hand over the loco that stayed allocated on the ITP activity.
-            // LocoStaysWithEntity=true on ManipulationActivity(ITP) guaranteed
-            // Release() left AllocatedLocoIds intact for exactly this hand-off.
-            pushOffActivity.AllocatedLocoIds.AddRange(itpActivity.AllocatedLocoIds);
+            if (!isResidual)
+                pushOffActivity.AllocatedLocoIds.AddRange(handedOverLocoIds!);
 
             var resourceRequest = new ResourceRequest(
                 activity: pushOffActivity,
                 workers: pushOffActivity.RequiredWorkers,
-                loco: false, // Loco already assigned above
+                // Normal push-off: loco already assigned above.
+                // Residual push-off: needs a shunting loco from the pool.
+                loco: isResidual,
                 time: _engine.Now,
                 controlUnit: "ArrivalCU"
             );
 
-            _resourceControl.SubmitRequest(resourceRequest);
-            SimulationLogger.Instance.LogTrainEvent(train.ID, "PushOffRequested", _engine.Now);
-
+            // Attach both callbacks BEFORE submitting: if nothing has to
+            // travel (0 push-off workers, loco already handed over from ITP),
+            // ResourceCU commences the activity inside SubmitRequest.
             pushOffActivity.OnReadyToCommence = _ =>
             {
                 pushOffActivity.CommencePushOff();
@@ -581,13 +628,67 @@ namespace WienerNeustadtSimulation.Control
                 //   PushOffActivity: LocoStaysWithEntity=false          → loco returned to pool ✓
                 //                    WorkersReleasedIndividually=true   → each worker dispatched alone ✓
                 _resourceControl.Release(pushOffActivity);
+                SimulationLogger.Instance.LogTrainEvent(train.ID, "PushOffComplete", _engine.Now);
+
+                if (pushOffActivity.ResidualWagonGroupIds.Count > 0)
+                {
+                    // Some cuts are still waiting for a classification track:
+                    // the train's remainder keeps the arrival track occupied.
+                    _residuals.Add(new ResidualCut
+                    {
+                        Train = train,
+                        ArrivalTrack = arrivalTrack,
+                        WagonGroupIds = pushOffActivity.ResidualWagonGroupIds.ToList(),
+                        WaitingSince = _engine.Now,
+                    });
+                    SimulationLogger.Instance.LogTrainEvent(train.ID, "WaitingForClassificationTrack", _engine.Now,
+                        $"{pushOffActivity.ResidualWagonGroupIds.Count} WGs: {string.Join(",", pushOffActivity.ResidualWagonGroupIds)}");
+                    Console.WriteLine($"{_engine.Now:dd/MM/yyyy-HH:mm:ss.ff} | ArrivalCU: train {train.ID}: {pushOffActivity.ResidualWagonGroupIds.Count} WG(s) wait on arrival track {arrivalTrack.RealLifeID} for a classification track");
+                    return;
+                }
 
                 arrivalTrack.CurrentOccupancies.Remove(train.ID);
                 arrivalTrack.Reserved = false;
-                SimulationLogger.Instance.LogTrainEvent(train.ID, "PushOffComplete", _engine.Now);
                 SimulationLogger.Instance.LogTrainEvent(train.ID, "ExitedSystem", _engine.Now);
                 Console.WriteLine($"{_engine.Now:dd/MM/yyyy-HH:mm:ss.ff} | ArrivalCU: train {train.ID} fully processed and removed from system");
             };
+
+            _resourceControl.SubmitRequest(resourceRequest);
+            SimulationLogger.Instance.LogTrainEvent(train.ID, isResidual ? "ResidualPushOffRequested" : "PushOffRequested", _engine.Now);
+        }
+
+        // Called by ClassificationCU whenever a classification track becomes
+        // free (outbound train departed). Starts residual push-offs.
+        public void OnClassificationTrackFreed(string trackId)
+        {
+            TryStartResidualPushOffs();
+        }
+
+        // FIFO over waiting residuals. A residual is released when its first
+        // cut can get a track: either its destination is already mapped to a
+        // classification track, or a free track exists — in which case the
+        // free track is RESERVED for that destination right now (dispatcher
+        // assigns the track). Without the reservation, the residual push-off
+        // waits for a shunting loco + crew, a newly arriving train's sort takes
+        // the track in the meantime, and the push-off moves nothing.
+        private void TryStartResidualPushOffs()
+        {
+            foreach (var r in _residuals.ToList())
+            {
+                if (r.PushOffRequested) continue;
+                var firstDest = _wagonGroupData.TryGetValue(r.WagonGroupIds[0], out var wg) ? wg.Destination ?? "" : "";
+                if (!_destinationToTrackMap.ContainsKey(firstDest)
+                    && !_classificationTracks.Any(t => t.CurrentOccupancies.Count == 0 && !t.Reserved))
+                    continue;   // still no track for this destination
+                // Maps the destination to a free track and reserves it (or
+                // returns the already-mapped track).
+                ResolveTrackForDestination(firstDest);
+
+                r.PushOffRequested = true;
+                _residuals.Remove(r);
+                Console.WriteLine($"{_engine.Now:dd/MM/yyyy-HH:mm:ss.ff} | ArrivalCU: classification track available — residual push-off for train {r.Train.ID} ({r.WagonGroupIds.Count} WG(s), waited {(_engine.Now - r.WaitingSince).TotalMinutes:F0} min)");
+                SubmitPushOff(r.Train, r.ArrivalTrack, r.WagonGroupIds, handedOverLocoIds: null);
+            }
         }
     }
 }

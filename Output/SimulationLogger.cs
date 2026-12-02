@@ -41,8 +41,18 @@ namespace WienerNeustadtSimulation.Output
         private readonly Dictionary<string, Dictionary<string, object?>> _outboundTrains = new();
         private readonly List<Dictionary<string, object?>> _events = new();
 
+        // Run identification for replicated runs (scenario, master seed,
+        // replication, stochastic flag, distributions), written to
+        // metadata.run so every output file says how to reproduce it.
+        private readonly Dictionary<string, object?> _runInfo = new();
+        public void SetRunInfo(string key, object? value) => _runInfo[key] = value;
+
+        // Compact (non-indented) JSON output. Set for replication runs.
+        public bool Compact { get; set; } = false;
+
         public void Initialize(string logPath)
         {
+            _runInfo.Clear();
             // Caller still passes the path so the file lands in the same OutputFiles
             // directory; we just rewrite the extension if anyone still hands us
             // "...SimulationLog.csv" (Program.cs has been updated to pass .json
@@ -271,13 +281,30 @@ namespace WienerNeustadtSimulation.Output
                 ["events"] = _events,
             };
 
+            if (_runInfo.Count > 0)
+                _metadata["run"] = new Dictionary<string, object?>(_runInfo);
+
             var options = new JsonSerializerOptions
             {
-                WriteIndented = true,
+                // Replication runs write compact JSON (about half the size;
+                // 120+ files add up). The single deterministic run keeps the
+                // indented format.
+                WriteIndented = !Compact,
             };
 
             var json = JsonSerializer.Serialize(document, options);
-            File.WriteAllText(_logPath, json);
+            if (_logPath.EndsWith(".gz", StringComparison.OrdinalIgnoreCase))
+            {
+                // Replication runs with --gzip: rep_<k>.json.gz (~10× smaller).
+                using var fs = File.Create(_logPath);
+                using var gz = new System.IO.Compression.GZipStream(fs, System.IO.Compression.CompressionLevel.Fastest);
+                using var sw = new StreamWriter(gz, new System.Text.UTF8Encoding(false));
+                sw.Write(json);
+            }
+            else
+            {
+                File.WriteAllText(_logPath, json);
+            }
 
             _isInitialized = false;
             _metadataWritten = false;

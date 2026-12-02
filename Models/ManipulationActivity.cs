@@ -6,35 +6,24 @@ namespace WienerNeustadtSimulation.Models
 {
     public class ManipulationActivity : Activity
     {
-        // ITP duration formula (supervisor spec, updated):
+        // ITP duration formula (V4 process-time table, values in Models/ProcessTimes.cs):
         //
-        //   duration_seconds
-        //     = max(joints, 1) × BASE_SECONDS_PER_JOINT × averageWorkerMultiplier   (joint term)
-        //       + (trainLength / walkingSpeed) × 60                                  (walk term)
+        //   duration_s = (handover_flag + joints × langmachen) × avgWorkerMultiplier
+        //              + inspection
         //
-        // Joint term: the hands-on work of separating the train at each
-        // separation joint — uncoupling and fitting/removing the removable
-        // link used to split the wagon-group cuts during push-off. Scales with
-        // the number of separation joints (consecutive same-destination cuts − 1)
-        // and the average ITP-skill multiplier of the allocated workers
-        // (default 1.0 if no skill entry).
-        // Walk term: the time for the workers to walk the length of the train
-        // for the visual checks / info confirmation done during ITP.
-        // trainLength (m) ÷ walkingSpeed (m/min) gives minutes; × 60 → seconds.
-        // walkingSpeed is the workers' station MovementSpeedMetersPerMinute
-        // (the same speed used for their travel to the work site), averaged
-        // across the allocated ITP workers and set by ArrivalControlUnit.
+        //   handover_flag = 180 s (ASSUMPTION)
+        //   langmachen    = 30 s per separation joint [1][2][3]; 0 s with DAC 4
+        //   inspection    = 2 × train length ÷ 0.5 m/s (both sides, visual
+        //                   inspection speed) [4][7]; GANTRY: train length ÷
+        //                   gantry pass speed
         //
-        // No joint floor: a single-destination train (0 joints) keeps its road
-        // locomotive until push-off, so it needs no separation work — its ITP
-        // duration is purely the walk term. Tune BASE_SECONDS_PER_JOINT to
-        // recalibrate the joint term.
-        private const double BASE_SECONDS_PER_JOINT = 90.0;   // 1.5 min per separation joint (was 120)
-        // Fallback worker walking speed (m/min) for the walk term, used only if
-        // no allocated-worker speed is available. Same magnitude as
-        // ResourceControlUnit.DefaultWorkerSpeedMetersPerMinute.
-        private const double FALLBACK_WALK_SPEED_M_PER_MIN = 80.0;
-        public override int RequiredWorkers => GetRequiredWorkersForType(ActivityType);
+        // The worker multiplier scales the hands-on parts only; the inspection
+        // walk runs at the fixed visual-inspection speed from [7].
+        // Separation joints = consecutive same-destination cuts − 1, computed
+        // in ArrivalControlUnit after RunSortingMethod.
+        public override int RequiredWorkers => ActivityType == "IncomingTrainPreparation"
+            ? ProcessTimes.ItpWorkers
+            : GetRequiredWorkersForType(ActivityType);
         public override bool RequiresLocomotive => GetRequiresLocomotiveForType(ActivityType);
         public override double BaseSecondsPerMeter => GetBaseSecondsPerMeterForType(ActivityType);
 
@@ -52,12 +41,6 @@ namespace WienerNeustadtSimulation.Models
         // The ITP duration formula in CalculateDuration (task #24) uses it
         // as the main driver of work time.
         public int SeparationJoints { get; }
-
-        // Average walking speed (m/min) of the workers allocated to this ITP,
-        // set by ArrivalControlUnit just before CalculateDuration is called.
-        // Drives the walk term of the ITP formula. Defaults to the fallback
-        // until set.
-        public double WalkingSpeedMetersPerMinute { get; set; } = FALLBACK_WALK_SPEED_M_PER_MIN;
 
         public ManipulationActivity(
             string activityType,
@@ -89,29 +72,23 @@ namespace WienerNeustadtSimulation.Models
             if (ActivityType != "IncomingTrainPreparation")
                 return base.CalculateDuration(workerMultipliers);
 
-            var modifiers = new List<double>();
-            foreach (var workerId in AllocatedWorkerIds)
-            {
-                if (workerMultipliers.ContainsKey(workerId))
-                    modifiers.Add(workerMultipliers[workerId]);
-            }
-            AverageWorkerMultiplier = modifiers.Count > 0 ? modifiers.Average() : 1.0;
+            AverageWorkerMultiplier = ProcessTimes.AverageMultiplier(AllocatedWorkerIds, workerMultipliers);
 
-            // No floor: a single-destination (0-joint) train keeps its road
-            // locomotive until push-off and needs no joint separation work, so
-            // its joint term is 0 and the ITP duration is purely the walk term.
-            int joints = SeparationJoints;
-            // Joint term: separation work, scaled by the worker ITP-skill multiplier.
-            double jointSeconds = joints
-                                  * BASE_SECONDS_PER_JOINT
-                                  * AverageWorkerMultiplier.Value;
-            // Walk term: workers walking the train length for visual checks.
-            // length (m) / speed (m/min) = minutes; × 60 → seconds.
-            double walkSpeed = WalkingSpeedMetersPerMinute > 0
-                ? WalkingSpeedMetersPerMinute
-                : FALLBACK_WALK_SPEED_M_PER_MIN;
-            double walkSeconds = (EntityLength / walkSpeed) * 60.0;
-            double seconds = jointSeconds + walkSeconds;
+            // Hands-on parts (handover + Langmachen), scaled by worker skill.
+            // Stochastic mode: one MANUAL factor each for the handover/flag and
+            // for the Langmachen (same factor for all joints of the train),
+            // keyed by the train id (CRN). Deterministic mode: V4 values.
+            double manualSeconds = (ProcessTimes.Sample(ProcessKey.ITP_HANDOVER_FLAG, ProcessTimes.ITP_HANDOVER_FLAG_S, EntityId)
+                                    + SeparationJoints * ProcessTimes.Sample(ProcessKey.ITP_LANGMACHEN, ProcessTimes.ItpLangmachenPerJointS, EntityId))
+                                   * AverageWorkerMultiplier.Value;
+
+            // Visual inspection along both sides of the train at 0.5 m/s [7];
+            // GANTRY scenario: one gantry pass instead. Not skill-scaled.
+            // Stochastic: MANUAL factor (walk) or AUTOMATED factor (gantry).
+            double inspectionSeconds = ProcessTimes.Sample(ProcessKey.ITP_INSPECTION,
+                ProcessTimes.ItpInspectionSeconds(EntityLength), EntityId);
+
+            double seconds = manualSeconds + inspectionSeconds;
             CalculatedDuration = TimeSpan.FromSeconds(seconds);
             return CalculatedDuration.Value;
         }
@@ -151,4 +128,4 @@ namespace WienerNeustadtSimulation.Models
             };
         }
     }
-}
+}

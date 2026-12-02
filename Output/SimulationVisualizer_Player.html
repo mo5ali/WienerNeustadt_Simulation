@@ -1,0 +1,2944 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Simulation Visualizer</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: #f5f5f5;
+        }
+
+        html, body { height: 100%; }
+        body { display: flex; flex-direction: column; overflow: hidden; }
+
+        #player {
+            background: white;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+            position: relative;
+            z-index: 10;
+        }
+
+        #timeline {
+            display: block;
+            width: 100%;
+            height: 46px;
+            cursor: pointer;
+            touch-action: none;
+        }
+
+        .transport button {
+            padding: 6px 10px;
+            min-width: 34px;
+            font-size: 14px;
+            line-height: 1;
+        }
+        .transport { display: flex; gap: 4px; align-items: center; }
+        #play-pause-btn { min-width: 46px; font-size: 16px; }
+        #play-pause-btn.pause { background: #ff9800; }
+
+        #speed-label { min-width: 48px; font-weight: 600; font-family: 'Courier New', monospace; cursor: help; }
+        .ctl-group { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #444; }
+        #goto-input { font-size: 12px; padding: 4px; border: 1px solid #ccc; border-radius: 4px; }
+        #event-info { display: flex; flex-direction: column; font-size: 11px; color: #666; font-family: 'Courier New', monospace; min-width: 0; overflow: hidden; }
+        #last-event { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 380px; }
+        .tl-legend { font-size: 10px; color: #78909c; display: flex; gap: 10px; padding: 0 12px 4px; }
+        .tl-legend i { display: inline-block; width: 8px; height: 8px; margin-right: 3px; vertical-align: middle; }
+
+        #index-overlay {
+            display: none;
+            position: fixed; inset: 0;
+            background: rgba(245,245,245,0.92);
+            z-index: 1000;
+            align-items: center; justify-content: center;
+            font-size: 20px; color: #333;
+        }
+        #index-overlay.visible { display: flex; }
+
+        #controls {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            padding: 8px 20px;
+            flex-wrap: wrap;
+        }
+
+        button {
+            padding: 8px 16px;
+            border: none;
+            border-radius: 4px;
+            background: #2196F3;
+            color: white;
+            cursor: pointer;
+            font-size: 14px;
+            transition: background 0.3s;
+        }
+
+            button:hover {
+                background: #1976D2;
+            }
+
+            button.pause {
+                background: #ff9800;
+            }
+
+        #speed-control {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        #speed-slider {
+            width: 150px;
+        }
+
+        #sim-time {
+            margin-left: auto;
+            font-size: 18px;
+            font-weight: bold;
+            color: #333;
+            font-family: 'Courier New', monospace;
+            padding: 8px 16px;
+            background: #f0f0f0;
+            border-radius: 4px;
+            text-align: right;
+        }
+
+        #file-upload {
+            padding: 6px 12px;
+            border: 2px dashed #ccc;
+            border-radius: 5px;
+            background: #fafafa;
+            cursor: pointer;
+            transition: all 0.3s;
+            white-space: nowrap;
+        }
+
+            #file-upload:hover {
+                border-color: #2196F3;
+                background: #e3f2fd;
+            }
+
+            #file-upload.loaded {
+                border-color: #4CAF50;
+                background: #f1f8f4;
+            }
+
+        #file-input {
+            display: none;
+        }
+
+        #file-label {
+            font-size: 12px;
+            color: #666;
+        }
+
+        #file-upload.loaded #file-label {
+            color: #4CAF50;
+            font-weight: 600;
+        }
+
+        #main-content {
+            display: none;
+            width: 100%;
+            flex: 1 1 auto;
+            min-height: 0;
+            background-image: url('vis_background_v3.png');
+            background-size: 1920px 1080px;
+            background-position: bottom left; /* ← bottom edge locked to container bottom */
+            background-repeat: no-repeat;
+            position: relative;
+            overflow: hidden;
+        }
+
+        /* Passage track (single-resource between arrival and classification groups).
+           Small ~2.5 cm strip horizontally centered on the map at the vertical
+           mid-line. Tweak `top` to slide it up/down, or `width` to resize. */
+        #passage-strip {
+            position: absolute;
+            top: 60%;
+            left: calc(62% - 45px);
+            width: 2.5cm;
+            height: 8px;
+            transform: translate(-50%, -50%);
+            background: #4CAF50; /* default: available (green) */
+            border: 1px solid rgba(0,0,0,0.35);
+            border-radius: 2px;
+            box-shadow: 0 0 6px rgba(0,0,0,0.2);
+            z-index: 2;
+            transition: background 0.15s linear;
+        }
+
+            #passage-strip.used {
+                background: #C62828; /* red while a train owns the passage */
+            }
+
+        #passage-pill {
+            position: absolute;
+            top: calc(60% - 22px);
+            left: calc(62% - 45px);
+            transform: translateX(-50%);
+            padding: 2px 5px;
+            border-radius: 5px;
+            font-size: 10px;
+            font-weight: 700;
+            color: white;
+            background: #2E7D32;
+            border: 1px solid rgba(0,0,0,0.25);
+            white-space: nowrap;
+            z-index: 3;
+            text-shadow: none;
+            letter-spacing: 0.3px;
+        }
+
+            #passage-pill.used {
+                background: #B71C1C;
+            }
+
+        /* Exit gate (single-resource that every DepartureDrive must acquire).
+           Mirrors the passage-track indicator stylistically — a small green
+           strip + label pill that turns red while a DEPD owns the gate.
+           Positioned near the bottom-left of the screen so it sits near the
+           departure-area train stack. Adjust top/left to taste. */
+        #exit-gate-strip {
+            position: absolute;
+            top: calc(95% - 200px);
+            left: 13%;
+            width: 100px;
+            height: 8px;
+            transform: translate(-50%, -50%);
+            background: #4CAF50;
+            border: 1px solid rgba(0,0,0,0.35);
+            border-radius: 2px;
+            box-shadow: 0 0 6px rgba(0,0,0,0.2);
+            z-index: 2;
+            transition: background 0.15s linear;
+        }
+
+            #exit-gate-strip.used {
+                background: #C62828;
+            }
+
+        #exit-gate-pill {
+            position: absolute;
+            top: calc(95% - 222px);
+            left: 13%;
+            transform: translateX(-50%);
+            padding: 2px 5px;
+            border-radius: 5px;
+            font-size: 10px;
+            font-weight: 700;
+            color: white;
+            background: #2E7D32;
+            border: 1px solid rgba(0,0,0,0.25);
+            white-space: nowrap;
+            z-index: 3;
+            text-shadow: none;
+            letter-spacing: 0.3px;
+        }
+
+            #exit-gate-pill.used {
+                background: #B71C1C;
+            }
+
+        #main-content.visible {
+            display: block;
+        }
+
+        /* Worker Icons Overlay — child .worker-icon elements are positioned
+           absolutely using slot coordinates from workerSlotPositions. */
+        #worker-grid {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+        }
+
+        /* Shunting Loco Icons Overlay — same positioning model. */
+        #shuntloco-grid {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+        }
+
+            /* Re-enable interaction on the icons themselves (parents are
+           pointer-events:none so they don't block clicks on the background). */
+            #worker-grid .worker-icon,
+            #shuntloco-grid .worker-icon {
+                pointer-events: auto;
+            }
+
+        /* Shared icon style (restored) */
+        .worker-icon {
+            position: absolute;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 0;
+            width: 70px;
+        }
+
+            /* Worker graphic shrunk 35% (40px -> 26px). Negative vertical margins
+               pull the name label and status pill in closer to the image. */
+            .worker-icon img {
+                width: 26px;
+                height: 26px;
+                object-fit: contain;
+                filter: drop-shadow(1px 1px 2px rgba(0,0,0,0.5));
+                margin-top: -3px;
+                margin-bottom: -3px;
+            }
+
+            /* Shunting loco graphic — keep at original 40px (don't inherit the worker shrink).
+               Use data-kind so the size also persists when the icon is teleported
+               onto a track and reparented out of #shuntloco-grid. */
+            .worker-icon[data-kind="shuntloco"] img {
+                width: 40px;
+                height: 40px;
+                /* Loco PNG has transparent padding around it; pull the label and
+                   status pill in close so the trio looks compact (almost touching). */
+                margin-top: -14px;
+                margin-bottom: -14px;
+            }
+
+            .worker-icon[data-kind="shuntloco"] {
+                gap: 0;
+            }
+
+            /* First-name label placed ABOVE the graphic, black */
+            .worker-icon .worker-name {
+                font-size: 10px;
+                color: #000;
+                font-weight: 600;
+                text-align: center;
+                max-width: 70px;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+
+            /* Status marker placed BELOW the graphic */
+            .worker-icon .worker-status {
+                font-size: 8px;
+                font-weight: 700;
+                text-align: center;
+                padding: 1px 5px;
+                border-radius: 8px;
+                white-space: nowrap;
+                line-height: 1.3;
+                letter-spacing: 0.2px;
+                color: white;
+                background: #9e9e9e; /* default: Idle */
+                min-width: 50px;
+            }
+
+                .worker-icon .worker-status.status-Idle {
+                    background: #9e9e9e;
+                }
+
+                .worker-icon .worker-status.status-MovingToWork {
+                    background: #2196F3;
+                }
+
+                .worker-icon .worker-status.status-WaitOtherR {
+                    background: #FFC107;
+                    color: #222;
+                }
+
+                .worker-icon .worker-status.status-Working {
+                    background: #4CAF50;
+                }
+
+                .worker-icon .worker-status.status-MovingToRest {
+                    background: #FF9800;
+                }
+                /* Locomotive-specific statuses (mirror the worker state names semantically) */
+                .worker-icon .worker-status.status-MovingToTask {
+                    background: #2196F3;
+                }
+
+                .worker-icon .worker-status.status-OnTask {
+                    background: #2E7D32;
+                }
+
+            /* Grey the graphic while the entity is in transit (either direction,
+               workers or locos). */
+            .worker-icon[data-state="MovingToWork"] img,
+            .worker-icon[data-state="MovingToTask"] img,
+            .worker-icon[data-state="MovingToRest"] img {
+                filter: grayscale(1) brightness(0.9) opacity(0.55);
+            }
+
+        .train {
+            position: absolute;
+            display: flex;
+            border: 2px solid #333;
+            border-radius: 4px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+        }
+
+            /* NEW: queue train container so we can place badge next to it */
+            .train.queue {
+                align-items: center;
+                border: none;
+                box-shadow: none;
+            }
+
+            /* Outgoing train parked in the bottom-left "departure area" while
+               its DepartureDrive runs. Same general layout as .train.queue but
+               scaled down a bit (transform-origin top-left so positioning math
+               stays in untransformed coordinates) and visibly greyed via the
+               grey-a / grey-b classes applied by redrawTrainGreyed. */
+            .train.departing {
+                align-items: center;
+                border: none;
+                box-shadow: none;
+                transform: scale(0.65);
+                transform-origin: top left;
+            }
+
+        .train-status {
+            /* Floats above the train, horizontally centered. The .train parent
+               is position:absolute so the badge anchors to it; bottom:100%
+               sits just above the train rectangles, and translateX(-50%)
+               centers regardless of train length. */
+            position: absolute;
+            bottom: 100%;
+            left: 50%;
+            transform: translateX(-50%);
+            margin-bottom: 3px;
+            padding: 1px 5px;
+            border-radius: 6px;
+            font-size: 7px;
+            font-weight: 700;
+            line-height: 1;
+            white-space: nowrap;
+            border: 1px solid rgba(0,0,0,0.25);
+            background: #7a0b0b; /* dark red */
+            color: #fff;
+            text-shadow: none;
+            z-index: 6;
+        }
+
+            .train-status.waiting {
+                background: #7a0b0b;
+            }
+
+            .train-status.driving {
+                background: #444;
+            }
+
+            .train-status.activity {
+                background: #0b5a7a; /* teal/blue for ongoing activity */
+            }
+
+        /* NEW: greys to alternate by wagon group index */
+        .wagon-group.grey-a {
+            background: #9a9a9a !important;
+        }
+
+        .wagon-group.grey-b {
+            background: #c2c2c2 !important;
+        }
+
+        .wagon-group {
+            /* Thickness scaled to ~60% of original (18 → 11) for better track-scale match */
+            height: 11px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border-right: 1px solid rgba(0,0,0,0.2);
+            font-size: 7px;
+            color: white;
+            font-weight: bold;
+            text-shadow: 1px 1px 2px rgba(0,0,0,0.5);
+        }
+
+            .wagon-group:last-child {
+                border-right: none;
+            }
+
+            /* Wagon group that has been separated from its parent train and
+               parked on a classification track — needs full border + shadow
+               since it's no longer nested inside a .train flex container. */
+            .wagon-group.wg-standalone {
+                border: 1px solid #333;
+                border-radius: 2px;
+                box-shadow: 0 1px 3px rgba(0,0,0,0.3);
+            }
+
+        /* Status pill that hangs beneath a standalone WG, mirroring the
+               .train-status badge but smaller. Shows "Waiting" by default,
+               or the running activity name (Securing / Coupling / OBTP / DEPD). */
+        .wg-status {
+            position: absolute;
+            top: 14px;
+            left: 50%;
+            transform: translateX(-50%);
+            padding: 1px 4px;
+            border-radius: 5px;
+            font-size: 6px;
+            font-weight: 700;
+            line-height: 1;
+            white-space: nowrap;
+            border: 1px solid rgba(0,0,0,0.25);
+            color: #fff;
+            text-shadow: none;
+            background: #7a0b0b; /* default: waiting (dark red) */
+            z-index: 5;
+        }
+
+            .wg-status.waiting {
+                background: #7a0b0b;
+            }
+
+            .wg-status.activity {
+                background: #0b5a7a;
+            }
+
+        /* Black frame drawn around the wagon-group rectangles that make up
+           an outgoing train. Added once OBTP completes and visible until the
+           next reset. Bordered, transparent fill, and pointer-events disabled
+           so it doesn't intercept hovers on the underlying WGs. */
+        .outbound-train-frame {
+            position: absolute;
+            border: 2px solid #000;
+            border-radius: 3px;
+            background: transparent;
+            pointer-events: none;
+            z-index: 3;
+        }
+
+        /* "L" box marking the locomotive of an outgoing train, parked flush
+           against the right edge of the outbound-train-frame. Mirrors the
+           inbound .locomotive style so the visual reads as the same kind of
+           thing. */
+        .outbound-train-loco {
+            position: absolute;
+            width: 24px;
+            height: 11px;
+            background: #222;
+            color: #fff;
+            font-size: 7px;
+            font-weight: bold;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border: 1px solid #000;
+            border-radius: 0 2px 2px 0;
+            z-index: 4;
+            text-shadow: 1px 1px 2px rgba(0,0,0,0.5);
+        }
+
+        /* Small "S" badge that stamps onto a WG once Securing completes for
+           it. Sits just above the WG rectangle (the activity status pill
+           lives below it, so this stays visually distinct). */
+        .wg-secured-badge {
+            position: absolute;
+            top: -10px;
+            left: 50%;
+            transform: translateX(-50%);
+            min-width: 8px;
+            padding: 1px 3px;
+            border-radius: 4px;
+            background: #1f7a1f;
+            color: #fff;
+            font-size: 7px;
+            font-weight: 700;
+            line-height: 1;
+            border: 1px solid rgba(0,0,0,0.4);
+            z-index: 6;
+        }
+
+        .locomotive {
+            /* Thickness scaled to ~60% of original (18 → 11) to match wagon group */
+            height: 11px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border-left: 1px solid rgba(0,0,0,0.2);
+            border-right: none;
+            border-radius: 0 2px 2px 0;
+            color: white;
+            font-size: 7px;
+            font-weight: bold;
+            text-shadow: 1px 1px 2px rgba(0,0,0,0.5);
+        }
+
+        /* Compact destinations legend, parked under the first column of the
+           shunting-loco grid. top/left are set by positionLegend() in JS so
+           the legend follows the same image-space coordinate system as the
+           grids and tracks (top edge at image y = 300, x ≈ 1255). */
+        #legend {
+            position: absolute;
+            background: rgba(255, 255, 255, 0.92);
+            padding: 6px 8px;
+            border-radius: 5px;
+            box-shadow: 0 1px 4px rgba(0,0,0,0.18);
+            font-size: 9px;
+            line-height: 1.1;
+        }
+
+            #legend h4 {
+                margin: 0 0 4px 0 !important;
+                font-size: 10px;
+                font-weight: 700;
+            }
+
+        .legend-item {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            margin: 2px 0;
+            font-size: 9px;
+        }
+
+        .legend-color {
+            width: 14px;
+            height: 9px;
+            border-radius: 2px;
+            border: 1px solid #333;
+        }
+    </style>
+</head>
+<body>
+    <div id="player">
+        <canvas id="timeline" title="Click or drag to scrub"></canvas>
+        <div class="tl-legend">
+            <span><i style="background:#b0bec5"></i>event density</span>
+            <span><i style="background:#2e7d32"></i>inbound train entry</span>
+            <span><i style="background:#1565c0"></i>departure completed</span>
+            <span style="margin-left:auto">Space play/pause · ←/→ prev/next event · Shift+←/→ ±1 h · PgUp/PgDn ±1 day · [ ] speed</span>
+        </div>
+        <div id="controls">
+            <div class="transport">
+                <button onclick="jumpToStart()" title="Start (Home)">⏮</button>
+                <button onclick="jumpBy(-3600000)" title="Back 1 hour (Shift+←)">−1h</button>
+                <button onclick="stepPrevEvent()" title="Previous event (←)">◀︎|</button>
+                <button id="play-pause-btn" onclick="togglePlayPause()" title="Play (Space)">▶</button>
+                <button onclick="stepNextEvent()" title="Next event (→)">|▶︎</button>
+                <button onclick="jumpBy(3600000)" title="Forward 1 hour (Shift+→)">+1h</button>
+                <button onclick="jumpToEnd()" title="End (End)">⏭</button>
+            </div>
+            <div id="speed-control" class="ctl-group">
+                <label for="speed-slider">Speed</label>
+                <input type="range" id="speed-slider" min="0" max="14" step="1" value="3" oninput="updateSpeed()">
+                <span id="speed-label">10×</span>
+            </div>
+            <label class="ctl-group" title="Fast-forward through stretches with no events">
+                <input type="checkbox" id="skip-idle" checked> Skip idle
+            </label>
+            <div class="ctl-group">
+                <input type="datetime-local" id="goto-input" title="Jump to a specific time">
+                <button onclick="goToInputTime()" style="padding:5px 10px;font-size:12px">Go</button>
+            </div>
+            <div id="file-upload" onclick="document.getElementById('file-input').click()">
+                <input type="file" id="file-input" accept=".json" onchange="loadCSV(event)">
+                <p id="file-label">📂 Load log</p>
+            </div>
+            <div id="event-info">
+                <span id="event-counter">0 / 0</span>
+                <span id="last-event">Last: —</span>
+            </div>
+            <div id="sim-time">--/--/---- --:--:--</div>
+        </div>
+    </div>
+    <div id="index-overlay"><span id="index-label">Indexing timeline…</span></div>
+
+    <div id="main-content">
+        <!-- Passage track resource indicator -->
+        <div id="passage-strip"></div>
+        <div id="passage-pill">Available</div>
+
+        <!-- Exit gate resource indicator -->
+        <div id="exit-gate-strip"></div>
+        <div id="exit-gate-pill">Exit Gate: Available</div>
+
+        <!-- Restored icon grids -->
+        <div id="worker-grid"></div>
+        <div id="shuntloco-grid"></div>
+
+        <div id="legend">
+            <h4 style="margin-bottom: 10px;">Destinations</h4>
+            <div class="legend-item">
+                <div class="legend-color" style="background: #ff9800;"></div>
+                <span>Graz</span>
+            </div>
+            <div class="legend-item">
+                <div class="legend-color" style="background: #2196f3;"></div>
+                <span>Vienna</span>
+            </div>
+            <div class="legend-item">
+                <div class="legend-color" style="background: #4caf50;"></div>
+                <span>Salzburg</span>
+            </div>
+            <div class="legend-item">
+                <div class="legend-color" style="background: #9c27b0;"></div>
+                <span>Ljubljana</span>
+            </div>
+            <div class="legend-item">
+                <div class="legend-color" style="background: #f44336;"></div>
+                <span>Budapest</span>
+            </div>
+            <div class="legend-item">
+                <div class="legend-color" style="background: #9e9e9e;"></div>
+                <span>Unknown</span>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let events = [];
+        let pristineMainHTML = '';
+        let mainHeightCache = null;
+        const iconSizeCache = {};
+        let wgHeightCache = null;
+        window.addEventListener('resize', () => { mainHeightCache = null; });
+        window.addEventListener('DOMContentLoaded', () => {
+            pristineMainHTML = document.getElementById('main-content').innerHTML;
+        });
+        let currentEventIndex = 0;
+        let isPlaying = false;
+        let playbackSpeed = 10;
+        let animationFrameId = null;
+        let startRealTime = null;
+        let pausedSimTime = 0;
+        let simStartTime = null;
+        let simEndTime = null;
+
+        let workers = [];
+        let shuntingLocos = [];
+        let trainLocoCount = 0;
+        let exitGateCount = 0;
+        let trains = {};
+
+        // Worker ↔ activity bookkeeping so the ActivityEvent "Started" event
+        // can flip the right workers from WaitOtherR → Working in one pass.
+        let activityWorkers = {};          // activityId → [workerId, ...]
+        let activeActivityIds = new Set();   // activityIds currently in the "Started..Completed" window
+
+        // Standalone wagon-group tracking for classification tracks. After PushOff,
+        // each WG becomes its own entity on the map: these maps record where they
+        // landed so new arrivals can stack behind them and reset() can tear them down.
+        let classificationTrackFill = {};    // trackId → total px already occupied on that track
+        let placedWagonGroups = {};    // wgId → DOM element (standalone)
+
+        // outboundTrainId → { frameDiv, locoDiv, trackId, wgIds }
+        // Populated by drawOutboundTrainFrame after OBTP completes; entries
+        // are torn down by removeOutboundTrainFrame when DEPD starts.
+        let placedOutboundTrains = {};
+
+        // outboundTrainId → DOM element representing the train inside the
+        // bottom-left departure area while its DepartureDrive runs. Removed
+        // when DEPD completes (the train has physically left the system).
+        let placedDepartingTrains = {};
+
+        // Per-WG running activity (Securing / Coupling / OBTP / DEPD) for the
+        // status pill that hangs under each standalone wagon group. Empty / missing
+        // means the WG is in its default "Waiting" state.
+        let wagonGroupActivities = {};    // wgId → activity name currently in progress
+
+        // Passage-track resource indicator state.
+        // Driven by ActivityEvent rows with status PassageClaimed / PassageReleased
+        // emitted by ResourceControlUnit.
+        let passageState = { available: true, usedByTrainId: null };
+
+        // Exit-gate resource indicator state. Single resource that every DEPD
+        // must acquire — DEPDs are serialized through this gate, which is why
+        // departing trains never overlap unless exitGateCount > 1.
+        // Driven by ActivityEvent rows with status ExitGateClaimed /
+        // ExitGateReleased emitted by ResourceControlUnit.
+        let exitGateState = { available: true, usedByOutboundTrainId: null };
+
+        // NEW: extra UI state per train
+        // trains[trainId] already holds wagonGroups etc. We'll attach UI fields too.
+        const arrivalTrackPositions = {
+            // TODO: adjust these to match your background image coordinates
+            // key is arrival track id (e.g. "703"), value is {x,y}
+            "731": { x: 900, y: 325 },
+            "729": { x: 925, y: 375 },
+            "727": { x: 950, y: 425 },
+            "725": { x: 975, y: 475 },
+            "723": { x: 1000, y: 525 },
+            "721": { x: 1025, y: 575 },
+            "719": { x: 1050, y: 625 },
+            "717": { x: 1050, y: 675 },
+            "715": { x: 1025, y: 725 },
+            "713": { x: 1000, y: 775 },
+            "711": { x: 975, y: 825 },
+            "709": { x: 950, y: 875 },
+            "707": { x: 925, y: 925 },
+            "705": { x: 900, y: 975 },
+            "703": { x: 850, y: 1025 }
+        };
+
+        // Classification track positions — fill in as needed so workers doing SEC / COP / OBTP / DEPD
+        // on these tracks teleport to the correct spot. Unknown tracks fall back to a sensible default.
+        const classificationTrackPositions = {
+            "629": { x: 1825, y: 375 },
+            "627": { x: 1900, y: 425 },
+            "625": { x: 1875, y: 475 },
+            "623": { x: 1750, y: 525 },
+            "621": { x: 1775, y: 575 },
+            "619": { x: 1750, y: 625 },
+            "617": { x: 1800, y: 675 },
+            "615": { x: 1825, y: 725 },
+            "613": { x: 1850, y: 775 },
+            "611": { x: 1825, y: 825 },
+            "609": { x: 1800, y: 875 },
+            "607": { x: 1775, y: 925 },
+            "605": { x: 1750, y: 975 },
+            "603b": { x: 1550, y: 1025 }
+
+        };
+
+        // Worker grid slots — 2 rows × 18 columns. Slot id format "RC..":
+        // first digit = row (1 or 2), remaining digits = column number.
+        // Coordinates are in 1920×1080 image space (y measured from image top).
+        // The image is anchored to the bottom of #main-content, so getSlotPosition()
+        // applies the same yOffset used by getTrackPosition().
+        const workerSlotPositions = {};
+        (function buildWorkerSlots() {
+            const xStart = 375, xStep = 50;
+            const yRow1 = 225, yRow2 = 275;
+            const cols = 18;
+            for (let c = 1; c <= cols; c++) {
+                workerSlotPositions[`1${String(c).padStart(2, '0')}`] = { x: xStart + (c - 1) * xStep, y: yRow1 };
+                workerSlotPositions[`2${String(c).padStart(2, '0')}`] = { x: xStart + (c - 1) * xStep, y: yRow2 };
+            }
+        })();
+
+        // Shunting loco grid slots — 2 rows × 13 columns. Same id scheme.
+        const locoSlotPositions = {};
+        (function buildLocoSlots() {
+            const xStart = 1275, xStep = 50;
+            const yRow1 = 225, yRow2 = 275;
+            const cols = 13;
+            for (let c = 1; c <= cols; c++) {
+                locoSlotPositions[`1${String(c).padStart(2, '0')}`] = { x: xStart + (c - 1) * xStep, y: yRow1 };
+                locoSlotPositions[`2${String(c).padStart(2, '0')}`] = { x: xStart + (c - 1) * xStep, y: yRow2 };
+            }
+        })();
+
+        // Convert a slot's image-space coordinate to a container-space coordinate
+        // (applies the same bottom-anchor offset used for track positions).
+        function applyImageYOffset(pos) {
+            if (!pos) return null;
+            // Cached container height: reading clientHeight after every DOM
+            // mutation forces a synchronous layout, which made bulk replay
+            // (indexing / seeking) several times slower. Refreshed on resize.
+            if (mainHeightCache == null) {
+                const container = document.getElementById('main-content');
+                if (!container) return { x: pos.x, y: pos.y };
+                const h = container.clientHeight;
+                if (h === 0) return { x: pos.x, y: pos.y - 1080 };   // hidden: don't cache
+                mainHeightCache = h;
+            }
+            const yOffset = mainHeightCache - 1080;
+            return { x: pos.x, y: pos.y + yOffset };
+        }
+
+        // Unified track -> {x,y} lookup used by worker teleports.
+        function getTrackPosition(trackId) {
+            const pos = arrivalTrackPositions[trackId] || classificationTrackPositions[trackId];
+            return applyImageYOffset(pos);
+        }
+
+        // Activity IDs now look like: Act_ITP_11001_090500_725  →  last token is the location
+        function extractLocationFromActivityId(activityId) {
+            const s = String(activityId || '');
+            if (!s) return null;
+            const parts = s.split('_');
+            if (parts.length < 2) return null;
+            return parts[parts.length - 1];
+        }
+
+        const destColors = {
+            "Graz": "#ff9800",
+            "Vienna": "#2196f3",
+            "Salzburg": "#4caf50",
+            "Ljubljana": "#9c27b0",
+            "Budapest": "#f44336",
+            "Unknown": "#9e9e9e"
+        };
+
+        // File-input handler. The function is still called loadCSV() for
+        // back-compat with the onchange attribute above, but it now consumes
+        // a SimulationLog.json document instead of the legacy CSV.
+        function loadCSV(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = function (e) {
+                const text = e.target.result;
+                let doc;
+                try {
+                    doc = JSON.parse(text);
+                } catch (err) {
+                    console.error('Failed to parse SimulationLog JSON:', err);
+                    alert('Could not parse the log file as JSON. See console for details.');
+                    return;
+                }
+                setPlaying(false);
+                parseLog(doc);
+
+                // Start from a pristine map (drops anything from a previously loaded log).
+                document.getElementById('main-content').innerHTML = pristineMainHTML;
+
+                document.getElementById('file-upload').classList.add('loaded');
+                document.getElementById('file-label').textContent = `✅ Loaded: ${file.name} (${events.length} events)`;
+                document.getElementById('main-content').classList.add('visible');
+
+                // Restored: render icon overlays after parsing metadata
+                renderWorkerGrid();
+                renderShuntLocoGrid();
+
+                // The legend's image-space position depends on main-content's
+                // clientHeight, which is 0 while it's display:none. Re-run the
+                // positioner now that the container has actual dimensions.
+                positionLegend();
+
+                timelineCache = null;
+                if (events.length > 0) {
+                    const gi = document.getElementById('goto-input');
+                    gi.min = toLocalInputValue(simStartTime.getTime());
+                    gi.max = toLocalInputValue(simEndTime.getTime());
+                    gi.value = gi.min;
+                    buildIndex(() => seekTo(simStartTime.getTime()));
+                }
+            };
+            reader.readAsText(file);
+        }
+
+        // Parse a full SimulationLog.json document into the visualizer's
+        // existing in-memory state (workers, shuntLocos, trains, events,
+        // simStartTime, simEndTime). The downstream playback code is left
+        // unchanged — every eventObj produced here has the same shape that
+        // the old CSV parser used to produce, so the dispatcher and DOM
+        // animators all continue to work without modification.
+        //
+        // Document shape (written by SimulationLogger.cs):
+        //   {
+        //     metadata: { workers[], shuntingLocomotives[], capacities{}, ... },
+        //     entities: { inboundTrains{}, wagonGroups{}, outboundTrains{} },
+        //     events:   [ { simTime, type, ... }, ... ]
+        //   }
+        //
+        // The visualizer ignores entities{} for now (it reconstructs its own
+        // state from the event stream — same as it did under the CSV format).
+        function parseLog(doc) {
+            events = [];
+            workers = [];
+            shuntLocos = [];
+            trains = {};
+
+            // ── Metadata: workers + shunt locos ──────────────────────────────
+            const meta = doc.metadata || {};
+            for (const w of meta.workers || []) {
+                workers.push({
+                    id: w.id,
+                    name: w.name || w.id,
+                    speed: w.movementSpeedMetersPerMinute,
+                    area: (w.area || '').trim()   // "Arrival" / "Classification" / ""
+                });
+            }
+            for (const l of meta.shuntingLocomotives || []) {
+                shuntLocos.push({
+                    id: l.id,
+                    name: l.id,            // CSV used to carry a display name; the JSON shape only has id
+                    speed: l.speedMetersPerMinute
+                });
+            }
+
+            // ── Events ───────────────────────────────────────────────────────
+            let minTime = null;
+            let maxTime = null;
+
+            for (const ev of doc.events || []) {
+                const simTimeStr = ev.simTime;
+                const eventType = ev.type;
+                if (!simTimeStr || !eventType) continue;
+
+                // Normalize the per-event fields into the legacy eventObj shape
+                // that the rest of this file expects. The biggest change from
+                // CSV: status and details are now separate fields on
+                // ActivityEvent, so we no longer need to split on '|'.
+                let entityId, eventAction, details;
+                if (eventType === 'ActivityEvent') {
+                    entityId = ev.activityId || '';
+                    eventAction = ev.activityType || '';
+                    details = ev.details || '';
+                } else {
+                    // TrainEvent / WorkerEvent / WagonGroupEvent: all carry
+                    // entityId + action + details.
+                    entityId = ev.entityId || '';
+                    eventAction = ev.action || '';
+                    details = ev.details || '';
+                }
+
+                const timestamp = new Date(simTimeStr);
+                if (isNaN(timestamp.getTime())) continue;
+
+                if (!minTime || timestamp < minTime) minTime = timestamp;
+                if (!maxTime || timestamp > maxTime) maxTime = timestamp;
+
+                const eventObj = {
+                    eventType,
+                    entityId,
+                    event: eventAction,
+                    timestamp,
+                    details
+                };
+
+                if (eventType === 'ActivityEvent') {
+                    eventObj.activityStatus = ev.status || '';   // Submitted / Started / Completed / PassageClaimed / ExitGateClaimed / ...
+                    eventObj.activityDetails = details;
+                }
+
+                // Train entry parsing — same as in the CSV path.
+                if (eventType === 'TrainEvent' && eventAction === 'Entry') {
+                    const trainData = parseTrainDetails(details);
+                    if (trainData) {
+                        trains[entityId] = { ...trainData, ...(trains[entityId] || {}) };
+                        eventObj.trainData = trainData;
+                    }
+                }
+
+                // Store assigned arrival track for later lookup.
+                if (eventType === 'TrainEvent' && eventAction === 'AssignedArrivalTrack') {
+                    if (!trains[entityId]) trains[entityId] = {};
+                    trains[entityId].assignedArrivalTrack = details; // e.g. "703"
+                }
+
+                events.push(eventObj);
+            }
+
+            // Stable chronological order (the playhead/seek logic relies on it).
+            events.sort((a, b) => a.timestamp - b.timestamp);
+            eventTimesMs = Float64Array.from(events, e => e.timestamp.getTime());
+
+            simStartTime = minTime;
+            simEndTime = maxTime;
+
+            console.log("Parsed Workers:", workers);
+            console.log("Parsed Locos:", shuntLocos);
+            console.log("Parsed Events:", events.length);
+        }
+        // Build slot id "RCC" from row and column (1-indexed).
+        function makeSlotId(row, col) {
+            return `${row}${String(col).padStart(2, '0')}`;
+        }
+
+        // Dynamic slot pool: a worker/loco "owns" whatever slot is free when they
+        // need one. Leaving the grid releases the slot; coming back picks the
+        // first free one. This way slot 101 isn't permanently Fernando's — it's
+        // just the first slot, taken by whoever returns first.
+        function createSlotPool(slotTable, rows, cols) {
+            // Ordered list of slot IDs in (row 1 left→right, row 2 left→right) order.
+            const order = [];
+            for (let r = 1; r <= rows; r++) {
+                for (let c = 1; c <= cols; c++) order.push(makeSlotId(r, c));
+            }
+            return {
+                table: slotTable,
+                order,
+                occupied: new Set(),  // slot IDs currently in use
+                claim() {
+                    for (const id of this.order) {
+                        if (!this.occupied.has(id)) {
+                            this.occupied.add(id);
+                            return id;
+                        }
+                    }
+                    return null; // pool exhausted
+                },
+                release(slotId) {
+                    if (slotId) this.occupied.delete(slotId);
+                }
+            };
+        }
+
+        let workerSlotPool = null;
+        let locoSlotPool = null;
+
+        // Pick the right pool for an icon element based on its kind.
+        function poolFor(el) {
+            if (!el) return null;
+            return el.dataset.kind === 'shuntloco' ? locoSlotPool : workerSlotPool;
+        }
+
+        // Pick the worker PNG based on yard area. Different vest colors make
+        // the area split visible at a glance — Arrival workers wear green,
+        // Classification workers wear orange. Wildcard (empty) area falls
+        // back to the original default icon.
+        function workerIconForArea(area) {
+            const a = String(area || '').toLowerCase();
+            if (a === 'classification') return 'worker_icon_classification_orange.png';
+            if (a === 'arrival')        return 'worker_icon_arrival_green.png';
+            return 'worker_icon.png';   // back-compat / wildcard
+        }
+
+        function renderWorkerGrid() {
+            const grid = document.getElementById('worker-grid');
+            grid.innerHTML = '';
+            workerSlotPool = createSlotPool(workerSlotPositions, 2, 18);
+            for (const worker of workers) {
+                const firstName = (worker.name || '').split(/\s+/)[0] || worker.id;
+                const div = document.createElement('div');
+                div.className = 'worker-icon';
+                div.id = `worker-${worker.id}`;
+                div.dataset.kind = 'worker';
+                div.dataset.area = worker.area || '';
+                const iconSrc = workerIconForArea(worker.area);
+                div.innerHTML = `
+                                    <span class="worker-name">${firstName}</span>
+                                    <img src="${iconSrc}" alt="${worker.name}" title="${worker.name} (${worker.id}) — ${worker.area || 'any area'}">
+                                    <span class="worker-status status-Idle">Idle</span>
+                                `;
+                grid.appendChild(div);
+                claimAndPositionGridSlot(div);
+            }
+        }
+
+        function renderShuntLocoGrid() {
+            const grid = document.getElementById('shuntloco-grid');
+            grid.innerHTML = '';
+            locoSlotPool = createSlotPool(locoSlotPositions, 2, 13);
+            for (const loco of shuntLocos) {
+                const label = loco.name || loco.id;
+                const div = document.createElement('div');
+                div.className = 'worker-icon';
+                div.id = `shuntloco-${loco.id}`;
+                div.dataset.kind = 'shuntloco';
+                div.innerHTML = `
+                                    <span class="worker-name">${label}</span>
+                                    <img src="shunting_loco.png" alt="${label}" title="${label} (${loco.id})">
+                                    <span class="worker-status status-Idle">Idle</span>
+                                `;
+                grid.appendChild(div);
+                claimAndPositionGridSlot(div);
+            }
+        }
+
+        // Claim the first free slot from the appropriate pool, store it on the
+        // element, and apply its coordinates as inline left/top. Used both at
+        // initial render and whenever an icon returns to the grid.
+        function claimAndPositionGridSlot(el) {
+            const pool = poolFor(el);
+            if (!pool) return;
+            const slotId = pool.claim();
+            if (!slotId) return; // pool exhausted; icon will sit at (0,0) of grid
+            const slot = pool.table[slotId];
+            el.dataset.slotId = slotId;
+            el.dataset.slotX = String(slot.x);
+            el.dataset.slotY = String(slot.y);
+            positionGridIcon(el);
+        }
+
+        // Apply the icon's stored slot coordinates as inline left/top, with the
+        // bottom-anchor yOffset applied. Centers the icon on the slot point via
+        // a translate transform — but only when the icon is in its grid (the
+        // teleport code overwrites these styles when the icon is on a track).
+        function positionGridIcon(el) {
+            if (!el || !el.dataset.slotX) return;
+            const sx = parseFloat(el.dataset.slotX);
+            const sy = parseFloat(el.dataset.slotY);
+            const p = applyImageYOffset({ x: sx, y: sy });
+            el.style.left = `${p.x}px`;
+            el.style.top = `${p.y}px`;
+            el.style.transform = 'translate(-50%, -50%)';
+        }
+
+        // Position the destinations legend in image-space so it lands under
+        // the shunt-loco grid's first column with its top edge at image y=300.
+        // Anchored to the image like everything else, so it shifts with the
+        // bottom-anchor offset on resize.
+        function positionLegend() {
+            const el = document.getElementById('legend');
+            if (!el) return;
+            const p = applyImageYOffset({ x: 1255, y: 300 });
+            el.style.left = `${p.x}px`;
+            el.style.top  = `${p.y}px`;
+        }
+
+        // When the window resizes, the bottom-anchor offset changes — reposition
+        // every grid-resident icon so they stay aligned with the painted grid.
+        window.addEventListener('resize', () => {
+            document.querySelectorAll('#worker-grid .worker-icon, #shuntloco-grid .worker-icon')
+                .forEach(el => {
+                    if (el.dataset.teleported !== '1') positionGridIcon(el);
+                });
+            positionLegend();
+        });
+        // Also run once at script load so the legend is positioned before the
+        // user clicks Play (legend is in the DOM from the start).
+        window.addEventListener('DOMContentLoaded', positionLegend);
+
+        // Resolve any entity ID (worker or shunt-loco) to its DOM root.
+        function findEntityRoot(id) {
+            return document.getElementById(`worker-${id}`)
+                || document.getElementById(`shuntloco-${id}`);
+        }
+
+        // Is this entity ID a shunt loco? (Used to pick the right state vocabulary.)
+        function isShuntLocoId(id) {
+            return !!document.getElementById(`shuntloco-${id}`);
+        }
+
+        // Works for both worker and shunt-loco icons; train-loco IDs (if any) are silently ignored.
+        function updateWorkerStatus(entityId, status) {
+            const root = findEntityRoot(entityId);
+            if (!root) return;
+            const el = root.querySelector('.worker-status');
+            if (!el) return;
+            el.textContent = status;
+            el.className = `worker-status status-${status}`;
+            root.dataset.state = status;
+        }
+
+        // Horizontal spacing between entities standing on the same track (center-to-center).
+        const WORKER_TRACK_SLOT_PX = 30;
+        const LOCO_TRACK_SLOT_PX = 50;   // bigger step for the chunkier loco icons
+        const WORKER_TRACK_X_OFFSET_PX = -600;   // negative = left of anchor, positive = right — applies to workers on every track
+        // Lift the icon a little above the track line for clarity.
+        const WORKER_TRACK_Y_OFFSET_PX = -20;
+        const LOCO_TRACK_Y_OFFSET_PX = -12;  // tuned so the loco image vertically centers on the train's wagon row
+
+        // Teleport a worker or shunt loco onto the track it's assigned to.
+        // Leaves a hidden placeholder in its grid so the grid layout stays stable.
+        // Peers on the same track sit side-by-side via a first-free-slot scheme.
+        function teleportWorkerToTrack(entityId, trackId) {
+            const el = findEntityRoot(entityId);
+            if (!el) return;
+            const basePos = getTrackPosition(trackId);
+            if (!basePos) return; // unknown track — leave it in its grid
+
+            if (el.dataset.teleported === '1' && el.dataset.atTrack === trackId) {
+                return;
+            }
+
+            const isLoco = el.dataset.kind === 'shuntloco';
+            const slotPx = isLoco ? LOCO_TRACK_SLOT_PX : WORKER_TRACK_SLOT_PX;
+            const yOff = isLoco ? LOCO_TRACK_Y_OFFSET_PX : WORKER_TRACK_Y_OFFSET_PX;
+
+            // Share the slot pool with peers of the SAME kind on this track so
+            // workers and locos don't stack into each other's columns.
+            const peerSelector = isLoco
+                ? `.worker-icon[data-at-track="${trackId}"][data-kind="shuntloco"]`
+                : `.worker-icon[data-at-track="${trackId}"]:not([data-kind="shuntloco"])`;
+            const peers = Array.from(document.querySelectorAll(peerSelector))
+                .filter(p => p.id !== el.id);
+            const used = new Set(
+                peers.map(p => parseInt(p.dataset.slot, 10)).filter(n => !isNaN(n))
+            );
+            let slot = 0;
+            while (used.has(slot)) slot++;
+
+            // First time out of the grid? Drop a same-size invisible placeholder so nothing reflows,
+            // then reparent the icon into the main map area.
+            if (el.dataset.teleported !== '1') {
+                // Icon size is constant per kind — measure once (layout reads are expensive during bulk replay).
+                const kindKey = el.dataset.kind || 'worker';
+                if (!iconSizeCache[kindKey]) {
+                    const r = el.getBoundingClientRect();
+                    if (r.width > 0) iconSizeCache[kindKey] = { width: r.width, height: r.height };
+                }
+                const rect = iconSizeCache[kindKey] || { width: 0, height: 0 };
+                const ph = document.createElement('div');
+                ph.className = 'worker-icon-placeholder';
+                ph.id = `placeholder-${el.id}`;
+                ph.style.cssText = `width:${rect.width}px;height:${rect.height}px;visibility:hidden;`;
+                el.parentNode.insertBefore(ph, el);
+
+                const main = document.getElementById('main-content');
+                if (main) main.appendChild(el);
+
+                // Release the grid slot so another returning entity can take it.
+                const pool = poolFor(el);
+                if (pool && el.dataset.slotId) {
+                    pool.release(el.dataset.slotId);
+                    delete el.dataset.slotId;
+                    delete el.dataset.slotX;
+                    delete el.dataset.slotY;
+                }
+            }
+            // Worker horizontal offset from the track reference point.
+            // Each track is a different physical length, so we need per-track tuning
+            // to keep workers visually centered on where the train body ends up.
+            // Positive values push workers right; negative values push left.
+            const arrivalTrackWorkerOffsetX = {
+                "731": -250,
+                "729": -325,
+                "727": -375,
+                "725": -450,
+                "723": -500,
+                "721": -550,
+                "719": -600,
+                "717": -625,
+                "715": -550,
+                "713": -550,
+                "711": -450,
+                "709": -375,
+                "707": -575,
+                "705": -525,
+                "703": -375
+            };
+            const classificationTrackWorkerOffsetX = {
+                "629": -300,
+                "627": -425,
+                "625": -400,
+                "623": -350,
+                "621": -325,
+                "619": -300,
+                "617": -500,
+                "615": -550,
+                "613": -525,
+                "611": -625,
+                "609": -500,
+                "607": -375,
+                "605": -640,
+                "603b": -150
+            };
+            el.style.position = 'absolute';
+            if (isLoco) {
+                // Shunt locos sit ON the train's black "L" box at the front.
+                // The L box is 24px wide and right-anchored at basePos.x, so its
+                // horizontal center is at basePos.x - 12. First loco lands centered
+                // there; additional locos stack LEFTWARD (deeper into the train).
+                el.style.left = `${basePos.x - 12 - slot * slotPx}px`;
+                el.style.top = `${basePos.y + yOff}px`;
+                el.style.transform = 'translateX(-50%)';
+            } else {
+                // Workers stack rightward from the track anchor, shifted by a
+                // per-track horizontal offset for consistent visual placement
+                // regardless of track length. Separate maps for arrival and
+                // classification tracks.
+                const offsetX =
+                    arrivalTrackWorkerOffsetX[trackId] !== undefined
+                        ? arrivalTrackWorkerOffsetX[trackId]
+                        : classificationTrackWorkerOffsetX[trackId] !== undefined
+                            ? classificationTrackWorkerOffsetX[trackId]
+                            : WORKER_TRACK_X_OFFSET_PX;  // fallback for unknown tracks
+                el.style.left = `${basePos.x + offsetX + slot * slotPx}px`;
+                el.style.top = `${basePos.y + yOff}px`;
+                el.style.transform = '';
+            }
+
+            // Persist placement state so:
+            //  (a) the early-out check at the top of this function works on
+            //      subsequent events for the same entity/track,
+            //  (b) peers arriving at the same track can see this slot is
+            //      taken and pick the next free one (side-by-side stacking).
+            el.dataset.teleported = '1';
+            el.dataset.atTrack = trackId;
+            el.dataset.slot = String(slot);
+        }
+
+        // Put a previously-teleported entity (worker or shunt loco) back into its grid.
+        // The entity claims the FIRST FREE slot from its pool — slots aren't tied
+        // to specific workers/locos, so whoever returns first gets slot 101.
+        function teleportWorkerBackToGrid(entityId) {
+            const el = findEntityRoot(entityId);
+            if (!el) return;
+            if (el.dataset.teleported !== '1') return;
+
+            const ph = document.getElementById(`placeholder-${el.id}`);
+            if (ph && ph.parentNode) {
+                ph.parentNode.insertBefore(el, ph);
+                ph.remove();
+            }
+            el.style.position = '';
+            el.style.left = '';
+            el.style.top = '';
+            el.style.width = '';
+            el.style.zIndex = '';
+            el.style.transform = '';
+            delete el.dataset.teleported;
+            delete el.dataset.atTrack;
+            delete el.dataset.slot;
+            // Claim whichever grid slot is currently free and place the icon there.
+            claimAndPositionGridSlot(el);
+        }
+
+        // Show/hide the train's own black "L" locomotive box. Called when
+        // IncomingTrainPreparation starts (train loco is swapped for the shunt
+        // loco) / finishes. The shunt-loco icon parks on that same spot, so
+        // hiding the L box avoids overlap and matches the physical swap.
+        function setTrainLocomotiveVisible(trainId, visible) {
+            const el = document.getElementById(`train-${trainId}`);
+            if (!el) return;
+            const loco = el.querySelector('.locomotive');
+            if (!loco) return;
+            loco.style.visibility = visible ? '' : 'hidden';
+        }
+
+        function parseTrainDetails(details) {
+            const parts = details.split('|');
+            const data = {};
+
+            for (const part of parts) {
+                const [key, value] = part.split('=');
+                if (!key || !value) continue;
+
+                if (key === 'trainId') {
+                    data.trainId = value;
+                } else if (key === 'length') {
+                    data.length = parseFloat(value);
+                } else if (key === 'wgIds') {
+                    data.wgIds = value.split(',');
+                } else if (key === 'wgs') {
+                    data.wagonGroups = [];
+                    const wgParts = value.split(',');
+                    for (const wgPart of wgParts) {
+                        const [wgId, wgLen, dest] = wgPart.split(':');
+                        data.wagonGroups.push({
+                            id: wgId,
+                            length: parseFloat(wgLen),
+                            destination: dest
+                        });
+                    }
+                }
+            }
+
+            return data.wagonGroups ? data : null;
+        }
+
+        function formatTimeOnly(date) {
+            if (!date) return '--:--:--';
+            return date.toTimeString().split(' ')[0];
+        }
+
+        // Sim clock label that includes the date alongside the wall-clock time.
+        // Format: "DD/MM/YYYY HH:MM:SS" — matches the dd/MM/yyyy used in the
+        // simulation's Console.WriteLine timestamps so they're easy to cross-
+        // reference. Falls back to em-dashes when no date is available.
+        function formatSimDateTime(date) {
+            if (!date) return '--/--/---- --:--:--';
+            const dd = String(date.getDate()).padStart(2, '0');
+            const mm = String(date.getMonth() + 1).padStart(2, '0');
+            const yy = date.getFullYear();
+            return `${dd}/${mm}/${yy} ${formatTimeOnly(date)}`;
+        }
+
+        // ═══════════════════════════════════════════════════════════════════
+        //  VIDEO-PLAYER STYLE PLAYBACK
+        //
+        //  The yard state at time t is the result of processing every event
+        //  with timestamp <= t, in order. To make seeking cheap we capture a
+        //  KEYFRAME (full DOM of #main-content + the JS bookkeeping) every
+        //  `keyframeInterval` events while indexing the log once at load.
+        //  Seeking = restore nearest keyframe at/before the target, then
+        //  replay at most `keyframeInterval` events. Forward playback is the
+        //  same event-by-event processing as before.
+        // ═══════════════════════════════════════════════════════════════════
+
+        const SPEED_STEPS = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000];
+        let speedIndex = 3;               // → 10x
+        let simNowMs = 0;                 // current playhead (epoch ms)
+        let lastFrameReal = null;
+        let eventTimesMs = null;          // Float64Array of event timestamps (sorted)
+        let keyframes = [];               // keyframes[k] = state after events[0 .. k*interval-1]
+        let keyframeInterval = 250;
+        let indexReady = false;
+        let indexedHeight = 0;
+        let skipIdle = true;
+        let timelineCache = null;         // offscreen canvas with density + markers
+        let pendingSeekMs = null;
+        let scrubbing = false;
+        let wasPlayingBeforeScrub = false;
+
+        // ── Keyframe capture / restore ────────────────────────────────────
+        function captureKeyframe() {
+            const main = document.getElementById('main-content');
+            const obt = {};
+            for (const id in placedOutboundTrains) {
+                const e = placedOutboundTrains[id];
+                obt[id] = { trackId: e.trackId, wgIds: [...(e.wgIds || [])] };
+            }
+            return {
+                index: currentEventIndex,
+                html: main.innerHTML,
+                js: structuredClone({
+                    trains, activityWorkers, activeActivityIds, classificationTrackFill,
+                    wagonGroupActivities, passageState, exitGateState, obt
+                })
+            };
+        }
+
+        function restoreKeyframe(kf) {
+            const main = document.getElementById('main-content');
+            main.innerHTML = kf.html;
+            const s = structuredClone(kf.js);
+            trains = s.trains;
+            activityWorkers = s.activityWorkers;
+            activeActivityIds = s.activeActivityIds;
+            classificationTrackFill = s.classificationTrackFill;
+            wagonGroupActivities = s.wagonGroupActivities;
+            passageState = s.passageState;
+            exitGateState = s.exitGateState;
+
+            // Re-link the registries that hold DOM element references.
+            placedWagonGroups = {};
+            main.querySelectorAll('.wg-standalone').forEach(el => {
+                placedWagonGroups[el.dataset.wagonGroupId] = el;
+            });
+            placedDepartingTrains = {};
+            main.querySelectorAll('.train.departing').forEach(el => {
+                placedDepartingTrains[el.dataset.outboundTrainId] = el;
+            });
+            placedOutboundTrains = {};
+            for (const id in s.obt) {
+                placedOutboundTrains[id] = {
+                    trackId: s.obt[id].trackId,
+                    wgIds: s.obt[id].wgIds,
+                    frameDiv: main.querySelector(`.outbound-train-frame[data-outbound-train-id="${CSS.escape(id)}"]`),
+                    locoDiv: main.querySelector(`.outbound-train-loco[data-outbound-train-id="${CSS.escape(id)}"]`)
+                };
+            }
+            // Rebuild grid-slot occupancy from the restored icons.
+            if (workerSlotPool) {
+                workerSlotPool.occupied = new Set();
+                main.querySelectorAll('#worker-grid .worker-icon[data-slot-id]')
+                    .forEach(el => workerSlotPool.occupied.add(el.dataset.slotId));
+            }
+            if (locoSlotPool) {
+                locoSlotPool.occupied = new Set();
+                main.querySelectorAll('#shuntloco-grid .worker-icon[data-slot-id]')
+                    .forEach(el => locoSlotPool.occupied.add(el.dataset.slotId));
+            }
+            currentEventIndex = kf.index;
+        }
+
+        // ── Index build (runs once per load, and again if the window height changes) ──
+        function buildIndex(onDone) {
+            indexReady = false;
+            setPlaying(false);
+            const overlay = document.getElementById('index-overlay');
+            const label = document.getElementById('index-label');
+            overlay.classList.add('visible');
+
+            reset();                       // clean initial yard state
+            keyframes = [];
+            const N = events.length;
+            keyframeInterval = Math.max(100, Math.ceil(N / 400));
+            keyframes.push(captureKeyframe());
+
+            const CHUNK = 3000;
+            function step() {
+                const end = Math.min(N, currentEventIndex + CHUNK);
+                while (currentEventIndex < end) {
+                    processEvent(events[currentEventIndex]);
+                    currentEventIndex++;
+                    if (currentEventIndex % keyframeInterval === 0) keyframes.push(captureKeyframe());
+                }
+                label.textContent = `Indexing timeline… ${Math.round(100 * currentEventIndex / Math.max(1, N))}%`;
+                if (currentEventIndex < N) {
+                    setTimeout(step, 0);
+                } else {
+                    indexedHeight = document.getElementById('main-content').clientHeight;
+                    indexReady = true;
+                    overlay.classList.remove('visible');
+                    if (onDone) onDone();
+                }
+            }
+            setTimeout(step, 0);
+        }
+
+        // ── Core seek ─────────────────────────────────────────────────────
+        // Number of events with timestamp <= t (binary search).
+        function eventCountAtOrBefore(tMs) {
+            let lo = 0, hi = eventTimesMs.length;
+            while (lo < hi) {
+                const mid = (lo + hi) >> 1;
+                if (eventTimesMs[mid] <= tMs) lo = mid + 1; else hi = mid;
+            }
+            return lo;
+        }
+
+        function seekTo(tMs) {
+            if (!indexReady || !events.length) return;
+            const t0 = simStartTime.getTime(), t1 = simEndTime.getTime();
+            tMs = Math.max(t0, Math.min(t1, tMs));
+            const target = eventCountAtOrBefore(tMs);
+
+            // Restore a keyframe if going backwards, or if a keyframe lets us skip ahead.
+            const k = Math.min(keyframes.length - 1, Math.floor(target / keyframeInterval));
+            const kfIndex = keyframes[k].index;
+            if (target < currentEventIndex || kfIndex > currentEventIndex) {
+                restoreKeyframe(keyframes[k]);
+            }
+            while (currentEventIndex < target) {
+                processEvent(events[currentEventIndex]);
+                currentEventIndex++;
+            }
+            simNowMs = tMs;
+            updatePlayerUI();
+        }
+
+        // ── Playback loop ─────────────────────────────────────────────────
+        function setPlaying(on) {
+            const btn = document.getElementById('play-pause-btn');
+            if (on && (!indexReady || !events.length)) return;
+            if (on && simNowMs >= simEndTime.getTime()) seekTo(simStartTime.getTime());
+            isPlaying = on;
+            btn.textContent = on ? '⏸' : '▶';
+            btn.title = on ? 'Pause (Space)' : 'Play (Space)';
+            btn.classList.toggle('pause', on);
+            if (on) {
+                lastFrameReal = performance.now();
+                if (!animationFrameId) animationFrameId = requestAnimationFrame(animate);
+            } else if (animationFrameId) {
+                cancelAnimationFrame(animationFrameId);
+                animationFrameId = null;
+            }
+        }
+
+        function togglePlayPause() { setPlaying(!isPlaying); }
+
+        function animate() {
+            animationFrameId = null;
+            if (!isPlaying) return;
+            const now = performance.now();
+            const dtReal = Math.min(250, now - lastFrameReal);   // clamp after tab-switch stalls
+            lastFrameReal = now;
+            const speed = SPEED_STEPS[speedIndex];
+            let target = simNowMs + dtReal * speed;
+
+            // Skip idle: if the next event is more than ~1.5 s of real time away,
+            // jump to just before it so quiet stretches don't waste time.
+            if (skipIdle && currentEventIndex < events.length) {
+                const next = eventTimesMs[currentEventIndex];
+                if (next - simNowMs > speed * 1500) target = Math.max(target, next - speed * 400);
+            }
+
+            const end = simEndTime.getTime();
+            if (target >= end) target = end;
+            while (currentEventIndex < events.length && eventTimesMs[currentEventIndex] <= target) {
+                processEvent(events[currentEventIndex]);
+                currentEventIndex++;
+            }
+            simNowMs = target;
+            updatePlayerUI();
+
+            if (target >= end) { setPlaying(false); return; }
+            animationFrameId = requestAnimationFrame(animate);
+        }
+
+        // ── Speed ─────────────────────────────────────────────────────────
+        function formatSpeed(s) { return s >= 1000 ? `${s / 1000}k×` : `${s}×`; }
+        function setSpeedIndex(i) {
+            speedIndex = Math.max(0, Math.min(SPEED_STEPS.length - 1, i));
+            document.getElementById('speed-slider').value = speedIndex;
+            const s = SPEED_STEPS[speedIndex];
+            // Also show how long a simulated hour takes at this speed.
+            const secPerHour = 3600 / s;
+            const hint = secPerHour >= 60 ? `${(secPerHour / 60).toFixed(0)} min` : secPerHour >= 1 ? `${secPerHour.toFixed(secPerHour < 10 ? 1 : 0)} s` : `${(secPerHour * 1000).toFixed(0)} ms`;
+            document.getElementById('speed-label').textContent = formatSpeed(s);
+            document.getElementById('speed-label').title = `1 simulated hour ≈ ${hint} real time`;
+        }
+        function updateSpeed() { setSpeedIndex(parseInt(document.getElementById('speed-slider').value, 10)); }
+
+        // ── Stepping ──────────────────────────────────────────────────────
+        function stepNextEvent() {
+            if (!indexReady) return;
+            setPlaying(false);
+            if (currentEventIndex < events.length) seekTo(eventTimesMs[currentEventIndex]);
+        }
+        function stepPrevEvent() {
+            if (!indexReady) return;
+            setPlaying(false);
+            // Go to the timestamp of the previous distinct event time strictly
+            // before the current playhead's last processed event.
+            let i = eventCountAtOrBefore(simNowMs) - 1;     // last processed event
+            if (i < 0) { seekTo(simStartTime.getTime()); return; }
+            const lastTs = eventTimesMs[i];
+            if (simNowMs > lastTs) { seekTo(lastTs); return; }
+            while (i >= 0 && eventTimesMs[i] >= lastTs) i--;
+            seekTo(i >= 0 ? eventTimesMs[i] : simStartTime.getTime());
+        }
+        function jumpBy(ms) { seekTo(simNowMs + ms); }
+        function jumpToStart() { setPlaying(false); seekTo(simStartTime.getTime()); }
+        function jumpToEnd() { setPlaying(false); seekTo(simEndTime.getTime()); }
+
+        function toLocalInputValue(ms) {
+            const d = new Date(ms);
+            const p = n => String(n).padStart(2, '0');
+            return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+        }
+        function goToInputTime() {
+            const v = document.getElementById('goto-input').value;
+            if (!v) return;
+            const t = new Date(v).getTime();
+            if (!isNaN(t)) seekTo(t);
+        }
+
+        // ── UI refresh ────────────────────────────────────────────────────
+        function describeEvent(ev) {
+            if (!ev) return '—';
+            const status = ev.activityStatus ? ` ${ev.activityStatus}` : '';
+            return `${formatTimeOnly(ev.timestamp)}  ${ev.event}${status} · ${ev.entityId}`;
+        }
+
+        function updatePlayerUI() {
+            if (!events.length) return;
+            const now = new Date(simNowMs);
+            document.getElementById('sim-time').textContent = formatSimDateTime(now);
+            const last = currentEventIndex > 0 ? events[currentEventIndex - 1] : null;
+            document.getElementById('last-event').textContent = `Last: ${describeEvent(last)}`;
+            document.getElementById('event-counter').textContent = `${currentEventIndex.toLocaleString()} / ${events.length.toLocaleString()}`;
+            drawTimeline();
+        }
+
+        // ── Timeline (scrub bar) ──────────────────────────────────────────
+        const TL_PAD_X = 12;
+        function timelineGeometry() {
+            const cv = document.getElementById('timeline');
+            const w = cv.clientWidth, h = cv.clientHeight;
+            return { cv, w, h, x0: TL_PAD_X, x1: w - TL_PAD_X };
+        }
+        function timeToX(tMs, g) {
+            const t0 = simStartTime.getTime(), t1 = simEndTime.getTime();
+            return g.x0 + (g.x1 - g.x0) * ((tMs - t0) / Math.max(1, t1 - t0));
+        }
+        function xToTime(x, g) {
+            const t0 = simStartTime.getTime(), t1 = simEndTime.getTime();
+            const f = Math.max(0, Math.min(1, (x - g.x0) / Math.max(1, g.x1 - g.x0)));
+            return t0 + f * (t1 - t0);
+        }
+
+        // Pre-render the static parts (density histogram, day grid, markers).
+        function buildTimelineCache() {
+            const g = timelineGeometry();
+            const dpr = window.devicePixelRatio || 1;
+            g.cv.width = Math.round(g.w * dpr);
+            g.cv.height = Math.round(g.h * dpr);
+            const off = document.createElement('canvas');
+            off.width = g.cv.width; off.height = g.cv.height;
+            const c = off.getContext('2d');
+            c.scale(dpr, dpr);
+
+            const trackTop = 14, trackH = g.h - 28;
+            c.fillStyle = '#eceff1';
+            c.fillRect(g.x0, trackTop, g.x1 - g.x0, trackH);
+
+            if (!events.length) { timelineCache = off; return; }
+            const t0 = simStartTime.getTime(), t1 = simEndTime.getTime();
+
+            // Event density histogram (sqrt-scaled so quiet periods still show).
+            const bins = Math.max(1, Math.floor(g.x1 - g.x0));
+            const counts = new Uint32Array(bins);
+            for (let i = 0; i < eventTimesMs.length; i++) {
+                const b = Math.min(bins - 1, Math.floor(bins * (eventTimesMs[i] - t0) / Math.max(1, t1 - t0)));
+                counts[b]++;
+            }
+            let max = 1; for (const v of counts) if (v > max) max = v;
+            c.fillStyle = '#b0bec5';
+            for (let b = 0; b < bins; b++) {
+                if (!counts[b]) continue;
+                const hh = Math.max(1, trackH * Math.sqrt(counts[b] / max));
+                c.fillRect(g.x0 + b, trackTop + trackH - hh, 1, hh);
+            }
+
+            // Day / hour grid with labels.
+            const spanH = (t1 - t0) / 3600000;
+            const dayLabelEvery = spanH > 24 * 20 ? 7 : spanH > 24 * 8 ? 2 : 1;
+            c.font = '10px Segoe UI, sans-serif';
+            c.textBaseline = 'top';
+            const startDay = new Date(t0); startDay.setHours(0, 0, 0, 0);
+            let dayNo = 0;
+            for (let d = new Date(startDay); d.getTime() <= t1; d.setDate(d.getDate() + 1), dayNo++) {
+                const x = timeToX(d.getTime(), g);
+                if (x < g.x0 || x > g.x1) continue;
+                c.fillStyle = 'rgba(0,0,0,0.18)';
+                c.fillRect(Math.round(x), trackTop, 1, trackH);
+                if (dayNo % dayLabelEvery === 0) {
+                    c.fillStyle = '#546e7a';
+                    c.fillText(`${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`, x + 2, g.h - 12);
+                }
+            }
+            if (spanH <= 48) {   // short runs: hour ticks
+                const h0 = new Date(t0); h0.setMinutes(0, 0, 0);
+                for (let d = new Date(h0); d.getTime() <= t1; d.setHours(d.getHours() + 1)) {
+                    const x = timeToX(d.getTime(), g);
+                    if (x < g.x0 || x > g.x1) continue;
+                    c.fillStyle = 'rgba(0,0,0,0.08)';
+                    c.fillRect(Math.round(x), trackTop, 1, trackH);
+                }
+            }
+
+            // Markers: inbound arrivals (top, green) / departures completed (bottom, blue).
+            for (const ev of events) {
+                let color = null, top = true;
+                if (ev.eventType === 'TrainEvent' && ev.event === 'Entry') color = '#2e7d32';
+                else if (ev.eventType === 'ActivityEvent' && ev.event === 'DepartureDrive' && ev.activityStatus === 'Completed') { color = '#1565c0'; top = false; }
+                if (!color) continue;
+                const x = Math.round(timeToX(ev.timestamp.getTime(), g));
+                c.fillStyle = color;
+                if (top) c.fillRect(x, trackTop - 6, 1.5, 6);
+                else c.fillRect(x, trackTop + trackH, 1.5, 5);
+            }
+            timelineCache = off;
+        }
+
+        function drawTimeline(hoverX) {
+            const g = timelineGeometry();
+            const c = g.cv.getContext('2d');
+            const dpr = window.devicePixelRatio || 1;
+            if (!timelineCache || g.cv.width !== Math.round(g.w * dpr)) buildTimelineCache();
+            c.setTransform(1, 0, 0, 1, 0, 0);
+            c.clearRect(0, 0, g.cv.width, g.cv.height);
+            c.drawImage(timelineCache, 0, 0);
+            c.scale(dpr, dpr);
+            if (!events.length) return;
+
+            const trackTop = 14, trackH = g.h - 28;
+            const px = timeToX(simNowMs, g);
+            // Played portion tint.
+            c.fillStyle = 'rgba(33,150,243,0.16)';
+            c.fillRect(g.x0, trackTop, Math.max(0, px - g.x0), trackH);
+            // Playhead.
+            c.fillStyle = '#e53935';
+            c.fillRect(Math.round(px) - 1, 4, 2, g.h - 12);
+            c.beginPath();
+            c.moveTo(px - 6, 2); c.lineTo(px + 6, 2); c.lineTo(px, 9); c.closePath(); c.fill();
+
+            if (hoverX != null) {
+                const t = xToTime(hoverX, g);
+                c.fillStyle = 'rgba(0,0,0,0.35)';
+                c.fillRect(Math.round(hoverX), trackTop, 1, trackH);
+                const txt = formatSimDateTime(new Date(t));
+                c.font = '11px Segoe UI, sans-serif';
+                const tw = c.measureText(txt).width + 10;
+                let bx = Math.min(g.w - tw - 2, Math.max(2, hoverX - tw / 2));
+                c.fillStyle = 'rgba(33,33,33,0.9)';
+                c.fillRect(bx, trackTop + 2, tw, 16);
+                c.fillStyle = '#fff';
+                c.textBaseline = 'middle';
+                c.fillText(txt, bx + 5, trackTop + 10);
+            }
+        }
+
+        function initTimelineInteraction() {
+            const cv = document.getElementById('timeline');
+            let hoverX = null;
+            const localX = e => e.clientX - cv.getBoundingClientRect().left;
+
+            function scheduleSeek(x) {
+                pendingSeekMs = xToTime(x, timelineGeometry());
+                if (!scheduleSeek.raf) {
+                    scheduleSeek.raf = requestAnimationFrame(() => {
+                        scheduleSeek.raf = null;
+                        if (pendingSeekMs != null) { seekTo(pendingSeekMs); pendingSeekMs = null; drawTimeline(hoverX); }
+                    });
+                }
+            }
+            cv.addEventListener('pointerdown', e => {
+                if (!indexReady) return;
+                scrubbing = true;
+                wasPlayingBeforeScrub = isPlaying;
+                setPlaying(false);
+                cv.setPointerCapture(e.pointerId);
+                hoverX = localX(e);
+                scheduleSeek(hoverX);
+            });
+            cv.addEventListener('pointermove', e => {
+                if (!indexReady) return;
+                hoverX = localX(e);
+                if (scrubbing) scheduleSeek(hoverX); else drawTimeline(hoverX);
+            });
+            const endScrub = () => {
+                if (!scrubbing) return;
+                scrubbing = false;
+                if (wasPlayingBeforeScrub) setPlaying(true);
+            };
+            cv.addEventListener('pointerup', endScrub);
+            cv.addEventListener('pointercancel', endScrub);
+            cv.addEventListener('pointerleave', () => { if (!scrubbing) { hoverX = null; drawTimeline(); } });
+        }
+
+        // ── Keyboard shortcuts ────────────────────────────────────────────
+        document.addEventListener('keydown', e => {
+            if (e.target && (e.target.tagName === 'INPUT' && e.target.type !== 'range')) return;
+            if (!indexReady) return;
+            const H = 3600000;
+            switch (e.key) {
+                case ' ': e.preventDefault(); togglePlayPause(); break;
+                case 'ArrowRight': e.preventDefault(); e.shiftKey ? jumpBy(H) : stepNextEvent(); break;
+                case 'ArrowLeft': e.preventDefault(); e.shiftKey ? jumpBy(-H) : stepPrevEvent(); break;
+                case 'PageDown': e.preventDefault(); jumpBy(24 * H); break;
+                case 'PageUp': e.preventDefault(); jumpBy(-24 * H); break;
+                case 'Home': e.preventDefault(); jumpToStart(); break;
+                case 'End': e.preventDefault(); jumpToEnd(); break;
+                case ']': case '+': case '=': setSpeedIndex(speedIndex + 1); break;
+                case '[': case '-': setSpeedIndex(speedIndex - 1); break;
+            }
+        });
+
+        // Re-index if the map's height changes (all on-map positions are
+        // computed from the container height, so keyframes would be stale).
+        let resizeTimer = null;
+        window.addEventListener('resize', () => {
+            timelineCache = null;
+            if (events.length) drawTimeline();
+            clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(() => {
+                const h = document.getElementById('main-content').clientHeight;
+                if (indexReady && h !== indexedHeight) {
+                    const t = simNowMs;
+                    buildIndex(() => seekTo(t));
+                }
+            }, 500);
+        });
+
+        window.addEventListener('DOMContentLoaded', () => {
+            initTimelineInteraction();
+            setSpeedIndex(speedIndex);
+            document.getElementById('skip-idle').addEventListener('change', e => { skipIdle = e.target.checked; });
+            drawTimeline();
+        });
+
+
+        function processEvent(event) {
+            // Worker status marker (Idle / MovingToWork / Working / MovingToRest)
+            // + physical teleport between the worker grid and the track they're working at.
+            if (event.eventType === 'WorkerEvent') {
+                const entityId = event.entityId;
+                const activityId = event.details;                                // ActivityId for Travel/Arrived/Return*
+                const trackId = extractLocationFromActivityId(activityId);    // last token of ActivityId
+
+                // Shunt locos share the WorkerEvent channel but have their own state vocabulary.
+                // Critically, a loco goes Arrived → OnTask directly (no WaitOtherR): once it's
+                // allocated to an entity it's "busy" whether or not an activity is currently running
+                // on that entity (e.g. coupled to a train between Coupling and PushOff).
+                if (isShuntLocoId(entityId)) {
+                    let newStatus = null;
+                    switch (event.event) {
+                        case 'TravelStarted':
+                            newStatus = 'MovingToTask';
+                            break;
+                        case 'Arrived':
+                            newStatus = 'OnTask';
+                            if (trackId) teleportWorkerToTrack(entityId, trackId);
+                            break;
+                        case 'ReturnStarted':
+                            newStatus = 'MovingToRest';
+                            break;
+                        case 'Returned':
+                            newStatus = 'Idle';
+                            teleportWorkerBackToGrid(entityId);
+                            break;
+                    }
+                    if (newStatus) updateWorkerStatus(entityId, newStatus);
+                    return;
+                }
+
+                // Worker state machine (unchanged):
+                //   MovingToWork → WaitOtherR → Working → MovingToRest → Idle
+                let newStatus = null;
+                switch (event.event) {
+                    case 'TravelStarted':
+                        newStatus = 'MovingToWork';
+                        if (activityId) {
+                            if (!activityWorkers[activityId]) activityWorkers[activityId] = [];
+                            if (!activityWorkers[activityId].includes(entityId)) {
+                                activityWorkers[activityId].push(entityId);
+                            }
+                        }
+                        break;
+                    case 'Arrived':
+                        newStatus = activeActivityIds.has(activityId) ? 'Working' : 'WaitOtherR';
+                        if (trackId) teleportWorkerToTrack(entityId, trackId);
+                        break;
+                    case 'ReturnStarted':
+                        newStatus = 'MovingToRest';
+                        break;
+                    case 'Returned':
+                        newStatus = 'Idle';
+                        teleportWorkerBackToGrid(entityId);
+                        break;
+                    // 'Allocated' intentionally ignored — TravelStarted is the state-changing event
+                }
+                if (newStatus) updateWorkerStatus(entityId, newStatus);
+                return;
+            }
+
+            // Train enters system: create in queue with waiting badge
+            if (event.eventType === 'TrainEvent' && event.event === 'Entry' && event.trainData) {
+                // ensure we keep the same object reference in trains
+                trains[event.entityId] = { ...event.trainData, ...(trains[event.entityId] || {}) };
+
+                // queue state defaults
+                trains[event.entityId].queueState = 'waiting';
+                trains[event.entityId].driveStart = null;
+                trains[event.entityId].driveEnd = null;
+
+                drawTrainInQueue(event.entityId);
+                return;
+            }
+
+            // Train dismantled — PushOff finished, individual WGs are now on their
+            // classification tracks (drawn via the WagonGroupEvent branch below).
+            // Tear down the train-level graphic since the entity no longer exists.
+            if (event.eventType === 'TrainEvent' && event.event === 'PushOffComplete') {
+                removeTrainFromTrack(event.entityId);
+                return;
+            }
+
+            // A wagon group has been pushed onto a classification track and is now
+            // an independent entity. Draw it at its destination AND pop it out of
+            // its parent train so the train shrinks visibly as each sub-drive
+            // completes — instead of staying intact until PushOffComplete.
+            if (event.eventType === 'WagonGroupEvent' && event.event === 'EntityCreated') {
+                drawWagonGroupOnClassificationTrack(event.entityId, event.details);
+                const parentTrainId = findTrainIdForWagonGroup(event.entityId);
+                if (parentTrainId) removeWagonFromTrain(parentTrainId, event.entityId);
+                return;
+            }
+
+            // Train gets arrival track assignment (still waiting)
+            if (event.eventType === 'TrainEvent' && event.event === 'AssignedArrivalTrack') {
+                if (!trains[event.entityId]) trains[event.entityId] = {};
+                trains[event.entityId].assignedArrivalTrack = event.details;
+                // update badge text if already drawn
+                updateTrainBadge(event.entityId);
+                return;
+            }
+
+            // ArrivalDrive activity lifecycle
+            if (event.eventType === 'ActivityEvent' && event.event === 'ArrivalDrive') {
+                // We need trainId; in your ActivityId pattern: Act_ARRD_11001_090000
+                const trainId = extractTrainIdFromActivityId(event.entityId);
+                if (!trainId) return;
+
+                if (!trains[trainId]) trains[trainId] = {};
+
+                if (event.activityStatus === 'Started') {
+                    trains[trainId].queueState = 'driving';
+                    trains[trainId].driveStart = event.timestamp;
+                    // end time unknown until Completed OR we can compute from Submitted ETA; simplest is wait for Completed.
+                    // But we can show "ETA --:--:--" until then.
+                    redrawTrainGreyed(trainId);
+                    updateTrainBadge(trainId);
+                    return;
+                }
+
+                if (event.activityStatus === 'Completed') {
+                    trains[trainId].driveEnd = event.timestamp;
+                    trains[trainId].queueState = 'onTrack';
+
+                    // remove from queue
+                    removeTrainFromQueue(trainId);
+
+                    // place on arrival track with original colors
+                    drawTrainOnArrivalTrack(trainId);
+                    return;
+                }
+            }
+
+            // Passage-track resource state — driven by ActivityEvent rows with
+            // status PassageClaimed / PassageReleased emitted by ResourceControlUnit.
+            // The activityId pattern is Act_PO_<trainId>_<HHMMSS>_<loc>, so the
+            // owning train can be recovered via findTrainForActivity.
+            if (event.eventType === 'ActivityEvent' &&
+                (event.activityStatus === 'PassageClaimed' ||
+                    event.activityStatus === 'PassageReleased')) {
+                if (event.activityStatus === 'PassageClaimed') {
+                    const trainId = findTrainForActivity(event.entityId);
+                    passageState.available = false;
+                    passageState.usedByTrainId = trainId;
+                } else {
+                    passageState.available = true;
+                    passageState.usedByTrainId = null;
+                }
+                updatePassageUI();
+                return;
+            }
+
+            // Exit-gate resource state — same shape as the passage handler
+            // above. The activityId pattern is Act_DEPD_<obtId>_<HHMMSS>_<loc>,
+            // so parts[2] is the outbound train id holding the gate.
+            if (event.eventType === 'ActivityEvent' &&
+                (event.activityStatus === 'ExitGateClaimed' ||
+                    event.activityStatus === 'ExitGateReleased')) {
+                if (event.activityStatus === 'ExitGateClaimed') {
+                    const parts = String(event.entityId || '').split('_');
+                    const outboundTrainId = parts.length >= 3 ? parts[2] : null;
+                    exitGateState.available = false;
+                    exitGateState.usedByOutboundTrainId = outboundTrainId;
+                } else {
+                    exitGateState.available = true;
+                    exitGateState.usedByOutboundTrainId = null;
+                }
+                updateExitGateUI();
+                return;
+            }
+
+            // Generic ActivityEvent lifecycle (all activity types except ArrivalDrive,
+            // which has custom handling above). Shows the running activity name on the
+            // train's status badge while it's in progress, then reverts to "Waiting".
+            // Also drives the per-worker WaitOtherR → Working → (MovingToRest) transitions.
+            if (event.eventType === 'ActivityEvent' && event.event !== 'ArrivalDrive') {
+                const activityId = event.entityId;
+                const trainId = findTrainForActivity(activityId);
+
+                if (event.activityStatus === 'Started') {
+                    activeActivityIds.add(activityId);
+                    // Flip every worker registered to this activity from WaitOtherR → Working.
+                    const wIds = activityWorkers[activityId] || [];
+                    for (const wId of wIds) updateWorkerStatus(wId, 'Working');
+
+                    if (trainId) {
+                        if (!trains[trainId]) trains[trainId] = {};
+                        if (!trains[trainId].activeActivities) trains[trainId].activeActivities = [];
+                        trains[trainId].activeActivities.push(event.event);
+                        updateTrainBadge(trainId);
+
+                        // During ITP, the train's own locomotive is uncoupled and the
+                        // shunt loco takes its place. Hide the black "L" box so the
+                        // shunt-loco icon visually replaces it on the track.
+                        if (event.event === 'IncomingTrainPreparation') {
+                            setTrainLocomotiveVisible(trainId, false);
+                        }
+                    }
+
+                    // WG-level fan-out: SEC / COP target a single WG; OBTP / DEPD
+                    // target every WG on the classification track they're running on.
+                    // PushOffDrive is explicitly excluded — see findWagonGroupsForActivity.
+                    const wgIds = findWagonGroupsForActivity(activityId, event.event);
+                    for (const wgId of wgIds) {
+                        wagonGroupActivities[wgId] = event.event;
+                        updateWagonGroupBadge(wgId);
+                    }
+
+                    // DEPD started → the OBT physically pulls off its
+                    // classification track. Tear down the on-track view (WG
+                    // rectangles, frame, L box) and pop a smaller, greyed
+                    // copy of the train into the bottom-left departure area.
+                    // The activityId pattern is Act_DEPD_<obtId>_<HHMMSS>_<loc>,
+                    // so parts[2] is the outbound train id.
+                    if (event.event === 'DepartureDrive') {
+                        const parts = String(activityId || '').split('_');
+                        const outboundTrainId = parts.length >= 3 ? parts[2] : null;
+                        if (outboundTrainId) {
+                            drawTrainInDepartureArea(outboundTrainId);
+                            removeOutboundWGsFromTrack(outboundTrainId);
+                            removeOutboundTrainFrame(outboundTrainId);
+                        }
+                    }
+                    return;
+                }
+
+                if (event.activityStatus === 'Completed') {
+                    activeActivityIds.delete(activityId);
+                    // Workers will transition on their own ReturnStarted events; we just
+                    // clean up our activity→worker map so it doesn't leak across a long run.
+                    delete activityWorkers[activityId];
+
+                    if (trainId && trains[trainId] && trains[trainId].activeActivities) {
+                        const arr = trains[trainId].activeActivities;
+                        const idx = arr.lastIndexOf(event.event);
+                        if (idx >= 0) arr.splice(idx, 1);
+                        updateTrainBadge(trainId);
+                    }
+
+                    // Revert any affected WG badges back to "Waiting".
+                    const wgIds = findWagonGroupsForActivity(activityId, event.event);
+                    for (const wgId of wgIds) {
+                        delete wagonGroupActivities[wgId];
+                        updateWagonGroupBadge(wgId);
+                    }
+
+                    // OBTP done → draw the black frame + L box around every
+                    // WG sitting on the activity's classification track.
+                    // The activityId pattern is Act_OBTP_<obtId>_<HHMMSS>_<loc>,
+                    // so parts[2] is the outbound train id and the last token
+                    // is the classification track.
+                    if (event.event === 'OutboundTrainPreparation') {
+                        const parts = String(activityId || '').split('_');
+                        const outboundTrainId = parts.length >= 3 ? parts[2] : null;
+                        const location = parts.length >= 5 ? parts[parts.length - 1] : null;
+                        if (outboundTrainId && location) {
+                            drawOutboundTrainFrame(outboundTrainId, location);
+                        }
+                    }
+
+                    // Securing done → mark each affected WG as Secured and
+                    // stamp the S badge. SEC targets a single WG (entityId
+                    // == wgId), so wgIds normally has a single entry.
+                    if (event.event === 'Securing') {
+                        for (const wgId of wgIds) {
+                            addSecuredBadge(wgId);
+                        }
+                    }
+
+                    // DEPD completed → the OBT has physically left the system.
+                    // Remove its temporary departure-area block and re-stack
+                    // the remaining departing trains.
+                    if (event.event === 'DepartureDrive') {
+                        const parts = String(activityId || '').split('_');
+                        const outboundTrainId = parts.length >= 3 ? parts[2] : null;
+                        if (outboundTrainId) {
+                            removeTrainFromDepartureArea(outboundTrainId);
+                            // Drop the OBT registry entry as well — its frame /
+                            // L box are already gone (Started branch above)
+                            // and the WG list is no longer needed.
+                            delete placedOutboundTrains[outboundTrainId];
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+
+        // Map an ActivityId to the trainId whose status badge it should drive.
+        // Only TRAIN-LEVEL activities (entityId == known arrival trainId) bubble
+        // up here; WG-level activities (SEC/COP/PushOffDrive — entityId is a
+        // wagon-group id) and OBT-level activities (entityId is an OutboundTrain
+        // id, not in trains{}) deliberately return null. This keeps the train
+        // pill showing "PushOff" for the entire push-off lifecycle, instead of
+        // being temporarily overwritten by a WG's "Securing" / "Coupling" /
+        // "PushOffDrive" while sub-drives complete on classification tracks.
+        function findTrainForActivity(activityId) {
+            const parts = String(activityId || '').split('_');
+            if (parts.length < 3) return null;
+            const entityId = parts[2];
+
+            if (trains[entityId]) return entityId;
+            return null;
+        }
+
+        function extractTrainIdFromActivityId(activityId) {
+            // examples: "Act_ARRD_11001_090000"
+            // Split by "_" and find a 5-digit token.
+            const parts = String(activityId || '').split('_');
+            for (const p of parts) {
+                if (/^\d{5}$/.test(p)) return p;
+            }
+            return null;
+        }
+        function getQueueIndex(trainId) {
+            // stable order by existing elements in DOM
+            const queueTrains = Array.from(document.querySelectorAll('.train.queue'));
+            const ids = queueTrains.map(el => el.dataset.trainId).filter(Boolean);
+
+            // if already present, keep its index
+            const existingIndex = ids.indexOf(trainId);
+            if (existingIndex >= 0) return existingIndex;
+
+            return ids.length; // append to bottom
+        }
+        function redrawTrainGreyed(trainId) {
+            const el = document.getElementById(`train-${trainId}`);
+            if (!el) return;
+
+            const wgEls = el.querySelectorAll('.wagon-group');
+            wgEls.forEach((wgEl, idx) => {
+                // idx corresponds to reversed order currently, but alternating still looks fine
+                wgEl.classList.remove('grey-a', 'grey-b');
+                wgEl.classList.add(idx % 2 === 0 ? 'grey-a' : 'grey-b');
+            });
+        }
+
+        function updateTrainBadge(trainId) {
+            const trainData = trains[trainId] || {};
+            const badge = document.getElementById(`train-badge-${trainId}`);
+            if (!badge) return;
+
+            const track = trainData.assignedArrivalTrack || '---';
+
+            if (trainData.queueState === 'driving') {
+                badge.classList.remove('waiting', 'activity');
+                badge.classList.add('driving');
+                badge.textContent = `Driving to track ${track}`;
+                return;
+            }
+
+            // If any activity is currently running on this train, show its type.
+            const active = trainData.activeActivities;
+            if (active && active.length > 0) {
+                badge.classList.remove('waiting', 'driving');
+                badge.classList.add('activity');
+                badge.textContent = active[active.length - 1]; // most recent activity
+                return;
+            }
+
+            // default waiting
+            badge.classList.remove('driving', 'activity');
+            badge.classList.add('waiting');
+            badge.textContent = 'Waiting';
+        }
+        function removeTrainFromQueue(trainId) {
+            const el = document.getElementById(`train-${trainId}`);
+            if (el) el.remove();
+            relayoutQueue();
+        }
+
+        function relayoutQueue() {
+            const queueTrains = Array.from(document.querySelectorAll('.train.queue'));
+            queueTrains.forEach((el, idx) => {
+                el.style.top = `${80 + idx * 35}px`;
+            });
+        }
+        function drawTrainInQueue(trainId) {
+            const trainData = trains[trainId];
+            if (!trainData || !trainData.wagonGroups) return;
+
+            // remove any existing element first
+            const existing = document.getElementById(`train-${trainId}`);
+            if (existing) existing.remove();
+
+            const trainDiv = document.createElement('div');
+            trainDiv.id = `train-${trainId}`;
+            trainDiv.className = 'train queue';
+            trainDiv.dataset.trainId = trainId;
+
+            // queue placement
+            trainDiv.style.left = '50px';
+            const queueIndex = getQueueIndex(trainId);
+            trainDiv.style.top = `${80 + queueIndex * 35}px`;
+
+            // wagons (normal colors for waiting; grey will be applied in redrawTrainGreyed)
+            const pixelsPerMeter = 1.2;  // scaled to ~60% to better match the background track lines
+            for (const wg of [...trainData.wagonGroups].reverse()) {
+                const wgDiv = document.createElement('div');
+                wgDiv.className = 'wagon-group';
+                wgDiv.style.width = `${wg.length * pixelsPerMeter}px`;
+                wgDiv.style.background = destColors[wg.destination] || destColors['Unknown'];
+                wgDiv.textContent = wg.id;
+                wgDiv.title = `${wg.id}: ${wg.length}m → ${wg.destination}`;
+                trainDiv.appendChild(wgDiv);
+            }
+
+            const locoDiv = document.createElement('div');
+            locoDiv.className = 'locomotive';
+            locoDiv.style.width = '24px';
+            locoDiv.style.background = '#222';
+            locoDiv.title = `Locomotive for train ${trainId}`;
+            locoDiv.textContent = 'L';
+            trainDiv.appendChild(locoDiv);
+
+            // NEW: status badge
+            const badge = document.createElement('div');
+            badge.className = 'train-status waiting';
+            badge.id = `train-badge-${trainId}`;
+            badge.textContent = 'waiting';
+            trainDiv.appendChild(badge);
+
+            document.getElementById('main-content').appendChild(trainDiv);
+
+            // if train already driving, apply grey state
+            if (trainData.queueState === 'driving') {
+                redrawTrainGreyed(trainId);
+                updateTrainBadge(trainId);
+            }
+        }
+
+        function drawTrainOnArrivalTrack(trainId) {
+            const trainData = trains[trainId];
+            if (!trainData || !trainData.wagonGroups) return;
+
+            // remove queue version if any
+            const existing = document.getElementById(`train-${trainId}`);
+            if (existing) existing.remove();
+
+            const trainDiv = document.createElement('div');
+            trainDiv.id = `train-${trainId}`;
+            trainDiv.className = 'train';
+            trainDiv.dataset.trainId = trainId;
+
+            const track = String(trainData.assignedArrivalTrack || '');
+            const pos = getTrackPosition(track) || { x: 500, y: 420 };
+
+            const pixelsPerMeter = 1.2;  // scaled to ~60% to better match the background track lines
+            const locoWidthPx = 24;
+
+            // Compute total train-body width (wagons + locomotive) so we can
+            // anchor the train by its RIGHT edge (the right side of the locomotive)
+            // at the track's reference point. The status badge is not counted —
+            // it's absolute-positioned above the train, outside the flex flow.
+            let trainBodyWidthPx = locoWidthPx;
+            for (const wg of trainData.wagonGroups) {
+                trainBodyWidthPx += wg.length * pixelsPerMeter;
+            }
+
+            trainDiv.style.left = `${pos.x - trainBodyWidthPx}px`;
+            trainDiv.style.top = `${pos.y}px`;
+            // Remember the right-edge anchor so we can re-position the train after
+            // each WG is pushed off, keeping the L-box pinned at pos.x.
+            trainDiv.dataset.anchorX = String(pos.x);
+
+            for (const wg of [...trainData.wagonGroups].reverse()) {
+                const wgDiv = document.createElement('div');
+                wgDiv.className = 'wagon-group';
+                wgDiv.dataset.wgId = wg.id;   // for targeted removal at EntityCreated
+                wgDiv.style.width = `${wg.length * pixelsPerMeter}px`;
+                wgDiv.style.background = destColors[wg.destination] || destColors['Unknown'];
+                wgDiv.textContent = wg.id;
+                wgDiv.title = `${wg.id}: ${wg.length}m → ${wg.destination}`;
+                trainDiv.appendChild(wgDiv);
+            }
+
+            const locoDiv = document.createElement('div');
+            locoDiv.className = 'locomotive';
+            locoDiv.style.width = `${locoWidthPx}px`;
+            locoDiv.style.background = '#222';
+            locoDiv.title = `Locomotive for train ${trainId}`;
+            locoDiv.textContent = 'L';
+            trainDiv.appendChild(locoDiv);
+
+            // Keep the status badge visible on-track: shows "Waiting" when idle,
+            // or the current activity type while one is running.
+            const badge = document.createElement('div');
+            badge.className = 'train-status waiting';
+            badge.id = `train-badge-${trainId}`;
+            badge.textContent = 'Waiting';
+            trainDiv.appendChild(badge);
+
+            document.getElementById('main-content').appendChild(trainDiv);
+
+            // Sync badge to whatever state the train is in (Waiting / activity name).
+            updateTrainBadge(trainId);
+        }
+
+        // Mirror of updatePassageUI for the single exit-gate resource. Same
+        // safe-to-call-early behaviour: if the DOM nodes haven't been rendered
+        // yet (e.g. before main-content becomes visible) we just bail out.
+        function updateExitGateUI() {
+            const strip = document.getElementById('exit-gate-strip');
+            const pill = document.getElementById('exit-gate-pill');
+            if (!strip || !pill) return;
+
+            if (exitGateState.available) {
+                strip.classList.remove('used');
+                pill.classList.remove('used');
+                pill.textContent = 'Exit Gate: Available';
+            } else {
+                strip.classList.add('used');
+                pill.classList.add('used');
+                const who = exitGateState.usedByOutboundTrainId || '?';
+                pill.textContent = `Exit Gate: Used by ${who}`;
+            }
+        }
+
+        // Push the passageState into the DOM (strip color + pill text/colour).
+        // Safe to call before main-content becomes visible — querySelectors return
+        // null and we just bail out.
+        function updatePassageUI() {
+            const strip = document.getElementById('passage-strip');
+            const pill = document.getElementById('passage-pill');
+            if (!strip || !pill) return;
+
+            if (passageState.available) {
+                strip.classList.remove('used');
+                pill.classList.remove('used');
+                pill.textContent = 'Available';
+            } else {
+                strip.classList.add('used');
+                pill.classList.add('used');
+                const who = passageState.usedByTrainId || '?';
+                pill.textContent = `Used by ${who}`;
+            }
+        }
+
+        // Look up a wagon-group's metadata (length, destination, id) by scanning
+        // all known trains. WGs become standalone entities after PushOff, so we
+        // need to remember what train they came from to preserve size/color.
+        function findWagonGroupMeta(wgId) {
+            for (const tId in trains) {
+                const t = trains[tId];
+                if (!t || !t.wagonGroups) continue;
+                for (const wg of t.wagonGroups) {
+                    if (wg.id === wgId) return wg;
+                }
+            }
+            return null;
+        }
+
+        // Push the wagonGroupActivities state into a WG's badge.
+        function updateWagonGroupBadge(wgId) {
+            const badge = document.getElementById(`wg-badge-${wgId}`);
+            if (!badge) return;
+            const active = wagonGroupActivities[wgId];
+            if (active) {
+                badge.classList.remove('waiting');
+                badge.classList.add('activity');
+                badge.textContent = active;
+            } else {
+                badge.classList.remove('activity');
+                badge.classList.add('waiting');
+                badge.textContent = 'Waiting';
+            }
+        }
+
+        // List standalone WG IDs currently parked on a given classification track.
+        // Used when a TRAIN-level activity (OBTP / DEPD) targets a track and we
+        // need to fan its status out to every WG sitting on it.
+        function findWagonGroupsOnTrack(trackId) {
+            const result = [];
+            for (const wgId in placedWagonGroups) {
+                const el = placedWagonGroups[wgId];
+                if (el && el.dataset.atTrack === trackId) result.push(wgId);
+            }
+            return result;
+        }
+
+        // Resolve an ActivityId to the list of WGs whose badges it should drive.
+        //   - SEC / COP target a single WG (entityId == wgId).
+        //   - OBTP / DEPD target an OutboundTrain (entityId == trainId), but the
+        //     activity's location token IS the classification track, so we light
+        //     up every WG currently sitting on that track.
+        //   - PushOffDrive: explicitly excluded. Its entityId is a "+"-joined
+        //     combo of WGs that aren't on the classification track yet (they're
+        //     mid-push), so falling back to findWagonGroupsOnTrack would
+        //     incorrectly stamp PushOffDrive on EARLIER WGs already parked on
+        //     the same destination track and minding their own business.
+        // Returns [] if no match (e.g. the activity hits the arrival track).
+        function findWagonGroupsForActivity(activityId, activityType) {
+            if (activityType === 'PushOffDrive') return [];
+
+            const parts = String(activityId || '').split('_');
+            if (parts.length < 5) return [];
+            const entityId = parts[2];
+            const location = parts[parts.length - 1];
+
+            // SEC/COP now target a whole cut (consecutive same-destination WGs
+            // pushed together): entityId is "wg1+wg2+...". Light up exactly the
+            // placed members of the cut rather than falling through to the
+            // whole-track scan (which would stamp bystander WGs from earlier
+            // cuts on the same track).
+            if (entityId.indexOf('+') !== -1) {
+                const members = entityId.split('+').filter(id => placedWagonGroups[id]);
+                if (members.length > 0) return members;
+            }
+
+            if (placedWagonGroups[entityId]) return [entityId];
+            return findWagonGroupsOnTrack(location);
+        }
+
+        // Find which train a wagon group belongs to. Used to remove the WG's
+        // graphic from its parent train when EntityCreated fires.
+        function findTrainIdForWagonGroup(wgId) {
+            for (const tId in trains) {
+                const t = trains[tId];
+                if (!t || !t.wagonGroups) continue;
+                for (const wg of t.wagonGroups) {
+                    if (wg.id === wgId) return tId;
+                }
+            }
+            return null;
+        }
+
+        // Pop one wagon-group rectangle out of its parent train graphic. Called
+        // when EntityCreated fires (the WG has been pushed onto its classification
+        // track and is now standalone). After removal, re-anchor the train so the
+        // L-box stays pinned at the original right-edge anchor — this matches the
+        // physical reality of the loco pulling the remaining train back to its
+        // original position between sub-drives.
+        function removeWagonFromTrain(trainId, wgId) {
+            const trainDiv = document.getElementById(`train-${trainId}`);
+            if (!trainDiv) return;
+
+            const wgDiv = trainDiv.querySelector(`.wagon-group[data-wg-id="${wgId}"]`);
+            if (!wgDiv) return;
+
+            wgDiv.remove();
+
+            // Re-compute the train's body width from what's left and re-anchor.
+            const anchorX = parseFloat(trainDiv.dataset.anchorX);
+            if (isNaN(anchorX)) return;
+
+            let remainingPx = 0;
+            trainDiv.querySelectorAll('.wagon-group').forEach(el => {
+                remainingPx += parseFloat(el.style.width) || 0;
+            });
+            const locoEl = trainDiv.querySelector('.locomotive');
+            if (locoEl) remainingPx += parseFloat(locoEl.style.width) || 0;
+
+            trainDiv.style.left = `${anchorX - remainingPx}px`;
+        }
+
+        // Draw a wagon-group as its own standalone entity on a classification track.
+        // Called on WagonGroupEvent "EntityCreated" — the signal from PushOffActivity
+        // that this WG has been pushed onto its destination track and is now
+        // independent of its parent train.
+        //
+        // Layout: WGs stack RIGHT-to-LEFT from the classification track's anchor
+        // point, mimicking the shunt-yard behavior where each pushed group gets
+        // "parked" behind the previously-pushed groups (deeper into the track).
+        function drawWagonGroupOnClassificationTrack(wgId, trackId) {
+            if (placedWagonGroups[wgId]) return;  // already drawn — ignore duplicates
+
+            const meta = findWagonGroupMeta(wgId);
+            if (!meta) {
+                console.warn(`WG ${wgId} has no metadata — can't draw`);
+                return;
+            }
+
+            const pos = getTrackPosition(trackId);
+            if (!pos) {
+                console.warn(`WG ${wgId}: classification track ${trackId} has no position — add it to classificationTrackPositions`);
+                return;
+            }
+
+            const pixelsPerMeter = 1.2;
+            const widthPx = (meta.length || 0) * pixelsPerMeter;
+            const alreadyFilled = classificationTrackFill[trackId] || 0;
+
+            const wgDiv = document.createElement('div');
+            wgDiv.className = 'wagon-group wg-standalone';
+            wgDiv.id = `wg-${wgId}`;
+            wgDiv.dataset.wagonGroupId = wgId;
+            wgDiv.dataset.atTrack = trackId;
+            wgDiv.style.position = 'absolute';
+            wgDiv.style.width = `${widthPx}px`;
+            wgDiv.style.background = destColors[meta.destination] || destColors['Unknown'];
+            wgDiv.textContent = wgId;
+            wgDiv.title = `${wgId}: ${meta.length}m → ${meta.destination} (on ${trackId})`;
+
+            // Right-anchor at pos.x, growing leftward so each new arrival pushes
+            // deeper into the track behind the already-parked groups.
+            wgDiv.style.left = `${pos.x - alreadyFilled - widthPx}px`;
+            wgDiv.style.top = `${pos.y}px`;
+            wgDiv.style.zIndex = '4';
+
+            // Status pill (child of the WG so it tracks position automatically and
+            // is removed in lockstep with the WG itself).
+            const badge = document.createElement('div');
+            badge.className = 'wg-status waiting';
+            badge.id = `wg-badge-${wgId}`;
+            badge.textContent = 'Waiting';
+            wgDiv.appendChild(badge);
+
+            document.getElementById('main-content').appendChild(wgDiv);
+
+            classificationTrackFill[trackId] = alreadyFilled + widthPx;
+            placedWagonGroups[wgId] = wgDiv;
+
+            // If this WG was already secured before being (re)drawn — e.g. an
+            // event replay — restore the S badge so the visual matches state.
+            if (meta.status === 'Secured') {
+                addSecuredBadge(wgId);
+            }
+        }
+
+        // Draw the black frame + L box around all WGs sitting on the given
+        // classification track. Called once OutboundTrainPreparation completes
+        // for an outgoing train. The frame spans the union of WG bounding
+        // rectangles; the L box is placed flush against its right edge.
+        function drawOutboundTrainFrame(outboundTrainId, trackId) {
+            if (placedOutboundTrains[outboundTrainId]) return;  // idempotent
+
+            const wgIds = findWagonGroupsOnTrack(trackId);
+            if (wgIds.length === 0) return;
+
+            let minLeft = Infinity;
+            let maxRight = -Infinity;
+            let topY = 0;
+            let height = 11;
+            for (const wgId of wgIds) {
+                const el = placedWagonGroups[wgId];
+                if (!el) continue;
+                const left = parseFloat(el.style.left);
+                const width = parseFloat(el.style.width);
+                const elTop = parseFloat(el.style.top);
+                if (isNaN(left) || isNaN(width) || isNaN(elTop)) continue;
+                if (left < minLeft) minLeft = left;
+                if (left + width > maxRight) maxRight = left + width;
+                topY = elTop;
+                if (wgHeightCache == null && el.offsetHeight) wgHeightCache = el.offsetHeight;
+                height = wgHeightCache || 11;
+            }
+            if (!isFinite(minLeft)) return;
+
+            const padding = 2;
+            const main = document.getElementById('main-content');
+
+            const frameDiv = document.createElement('div');
+            frameDiv.className = 'outbound-train-frame';
+            frameDiv.dataset.outboundTrainId = outboundTrainId;
+            frameDiv.style.left = `${minLeft - padding}px`;
+            frameDiv.style.top = `${topY - padding}px`;
+            frameDiv.style.width = `${(maxRight - minLeft) + padding * 2}px`;
+            frameDiv.style.height = `${height + padding * 2}px`;
+            frameDiv.title = `Outgoing train ${outboundTrainId}`;
+            main.appendChild(frameDiv);
+
+            const locoDiv = document.createElement('div');
+            locoDiv.className = 'outbound-train-loco';
+            locoDiv.dataset.outboundTrainId = outboundTrainId;
+            locoDiv.textContent = 'L';
+            locoDiv.title = `Locomotive for outgoing train ${outboundTrainId}`;
+            locoDiv.style.left = `${maxRight + padding}px`;
+            locoDiv.style.top = `${topY}px`;
+            main.appendChild(locoDiv);
+
+            placedOutboundTrains[outboundTrainId] = { frameDiv, locoDiv, trackId, wgIds };
+        }
+
+        // Tear down a previously-drawn outbound train frame + L box. Currently
+        // only used by reset(), but kept as a separate helper so a future
+        // departure-removal path can call it.
+        function removeOutboundTrainFrame(outboundTrainId) {
+            const entry = placedOutboundTrains[outboundTrainId];
+            if (!entry) return;
+            if (entry.frameDiv) entry.frameDiv.remove();
+            if (entry.locoDiv) entry.locoDiv.remove();
+            delete placedOutboundTrains[outboundTrainId];
+        }
+
+        // ─── Departure area (bottom-left) ─────────────────────────────────
+        //
+        // Mirrors the entry-queue pattern (drawTrainInQueue + relayoutQueue):
+        // when an OBT enters DepartureDrive we (a) tear down its on-track
+        // representation (WG rectangles, frame, L box) and (b) pop a smaller,
+        // greyed copy of the train into a vertical stack at the bottom-left.
+        // The first slot lives at (25, 875) and each subsequent train sits
+        // 25 px lower, so the stack grows downward as more trains depart.
+
+        const DEPARTURE_AREA_X = 25;
+        const DEPARTURE_AREA_Y_TOP = 875;
+        const DEPARTURE_AREA_Y_STEP = 25;
+
+        function getDepartureIndex(trainId) {
+            // Stable index by existing departure-area DOM order — keeps a
+            // train's slot fixed across replays / re-renders. New arrivals
+            // get appended to the bottom.
+            const departing = Array.from(document.querySelectorAll('.train.departing'));
+            const ids = departing.map(el => el.dataset.outboundTrainId).filter(Boolean);
+            const existingIndex = ids.indexOf(trainId);
+            if (existingIndex >= 0) return existingIndex;
+            return ids.length;
+        }
+
+        function relayoutDepartureArea() {
+            const departing = Array.from(document.querySelectorAll('.train.departing'));
+            departing.forEach((el, idx) => {
+                // Image-space y → container-space y via applyImageYOffset, the
+                // same bottom-anchor convention every other on-canvas element
+                // uses (track positions, worker slots, etc).
+                const pos = applyImageYOffset({
+                    x: DEPARTURE_AREA_X,
+                    y: DEPARTURE_AREA_Y_TOP + idx * DEPARTURE_AREA_Y_STEP
+                });
+                el.style.top = `${pos.y}px`;
+            });
+        }
+
+        // Detach every WG that belongs to this OBT from its classification
+        // track: removes the DOM nodes (.wg-standalone), drops the entries
+        // from placedWagonGroups, and zeroes classificationTrackFill for the
+        // freed track so future arrivals on the same physical track don't
+        // start from a stale fill offset.
+        function removeOutboundWGsFromTrack(outboundTrainId) {
+            const entry = placedOutboundTrains[outboundTrainId];
+            if (!entry) return;
+            const wgIds = entry.wgIds || [];
+            for (const wgId of wgIds) {
+                const el = placedWagonGroups[wgId];
+                if (el && el.parentNode) el.parentNode.removeChild(el);
+                delete placedWagonGroups[wgId];
+            }
+            if (entry.trackId) {
+                classificationTrackFill[entry.trackId] = 0;
+            }
+        }
+
+        // Build the smaller, greyed copy of the OBT inside the departure area.
+        // Pulls per-WG metadata via findWagonGroupMeta, mirrors the entry-queue
+        // train layout (wagons left → loco right), and tags grey-a / grey-b on
+        // alternating WGs to match the in-queue greyed look. The transform:
+        // scale lives in the .train.departing CSS rule, so width/top math here
+        // stays in untransformed pixels.
+        function drawTrainInDepartureArea(outboundTrainId) {
+            if (placedDepartingTrains[outboundTrainId]) return;  // idempotent
+            const entry = placedOutboundTrains[outboundTrainId];
+            if (!entry) return;
+            const wgIds = entry.wgIds || [];
+            if (wgIds.length === 0) return;
+
+            // All WGs in an OBT share the same destination — pick the first
+            // one's metadata for the badge text.
+            const firstMeta = findWagonGroupMeta(wgIds[0]);
+            const destination = firstMeta ? firstMeta.destination : 'Unknown';
+
+            const trainDiv = document.createElement('div');
+            trainDiv.className = 'train departing';
+            trainDiv.id = `departing-${outboundTrainId}`;
+            trainDiv.dataset.outboundTrainId = outboundTrainId;
+            trainDiv.style.position = 'absolute';
+            const idx = getDepartureIndex(outboundTrainId);
+            // Convert the image-space coordinate (matching the {x:25,y:875}
+            // anchor used everywhere else in the visualizer) into a real
+            // container-space pixel via applyImageYOffset. Without this the
+            // raw y=875 lands near the bottom edge of the viewport on a
+            // 1080p screen and is mostly off-screen on smaller ones.
+            const pos = applyImageYOffset({
+                x: DEPARTURE_AREA_X,
+                y: DEPARTURE_AREA_Y_TOP + idx * DEPARTURE_AREA_Y_STEP
+            });
+            trainDiv.style.left = `${pos.x}px`;
+            trainDiv.style.top = `${pos.y}px`;
+
+            const pixelsPerMeter = 1.2;  // raw scale; CSS .train.departing
+                                          // applies the visible 0.65× shrink.
+
+            // Wagons in source order, then the locomotive on the right —
+            // matches the in-queue / on-track layout direction.
+            wgIds.forEach((wgId, i) => {
+                const meta = findWagonGroupMeta(wgId);
+                if (!meta) return;
+                const wgDiv = document.createElement('div');
+                wgDiv.className = `wagon-group ${i % 2 === 0 ? 'grey-a' : 'grey-b'}`;
+                wgDiv.style.width = `${(meta.length || 0) * pixelsPerMeter}px`;
+                wgDiv.textContent = wgId;
+                wgDiv.title = `${wgId}: ${meta.length}m → ${meta.destination}`;
+                trainDiv.appendChild(wgDiv);
+            });
+
+            const locoDiv = document.createElement('div');
+            locoDiv.className = 'locomotive';
+            locoDiv.style.width = '24px';
+            locoDiv.style.background = '#222';
+            locoDiv.title = `Locomotive for outbound train ${outboundTrainId}`;
+            locoDiv.textContent = 'L';
+            trainDiv.appendChild(locoDiv);
+
+            const badge = document.createElement('div');
+            badge.className = 'train-status driving';
+            badge.textContent = `Driving to ${destination}`;
+            trainDiv.appendChild(badge);
+
+            document.getElementById('main-content').appendChild(trainDiv);
+            placedDepartingTrains[outboundTrainId] = trainDiv;
+        }
+
+        // Tear down a departing-train block once DEPD completes (the OBT has
+        // physically exited the system). Re-stacks the remaining departing
+        // trains so the gap is closed.
+        function removeTrainFromDepartureArea(outboundTrainId) {
+            const el = placedDepartingTrains[outboundTrainId];
+            if (el && el.parentNode) el.parentNode.removeChild(el);
+            delete placedDepartingTrains[outboundTrainId];
+            relayoutDepartureArea();
+        }
+
+        // Stamp the small green "S" badge onto a WG and flip its `status`
+        // metadata field so the secured state persists across re-draws.
+        // Idempotent: a second call on an already-badged WG is a no-op.
+        function addSecuredBadge(wgId) {
+            const wgEl = placedWagonGroups[wgId];
+            if (!wgEl) return;
+            if (wgEl.querySelector('.wg-secured-badge')) return;
+
+            const meta = findWagonGroupMeta(wgId);
+            if (meta) meta.status = 'Secured';
+
+            const badge = document.createElement('div');
+            badge.className = 'wg-secured-badge';
+            badge.textContent = 'S';
+            badge.title = `${wgId} is secured`;
+            wgEl.appendChild(badge);
+        }
+
+        // Remove the whole train graphic after PushOff completes. The wagons have
+        // already been re-drawn as standalone entities on their classification
+        // tracks; only the (now empty) arrival-track train div needs to go.
+        function removeTrainFromTrack(trainId) {
+            const el = document.getElementById(`train-${trainId}`);
+            if (el) el.remove();
+            if (trains[trainId]) {
+                trains[trainId].queueState = 'dismantled';
+                trains[trainId].activeActivities = [];
+            }
+        }
+
+        function reset() {
+            currentEventIndex = 0;
+            isPlaying = false;
+            startRealTime = null;
+            pausedSimTime = 0;
+            if (events.length > 0) {
+                document.getElementById('sim-time').textContent = formatSimDateTime(simStartTime);
+            }
+
+            const mainContent = document.getElementById('main-content');
+            const trainDivs = mainContent.querySelectorAll('.train');
+            trainDivs.forEach(div => div.remove());
+
+            // Tear down any standalone wagon-group entities from a previous run.
+            // Their badges are children, so they go away with them.
+            mainContent.querySelectorAll('.wg-standalone').forEach(div => div.remove());
+            classificationTrackFill = {};
+            placedWagonGroups = {};
+            wagonGroupActivities = {};
+
+            // Tear down outbound-train frames + L boxes from the previous run
+            // and clear the registry so re-replay starts clean.
+            mainContent.querySelectorAll('.outbound-train-frame, .outbound-train-loco').forEach(div => div.remove());
+            placedOutboundTrains = {};
+
+            // Tear down any departure-area trains and clear that registry too.
+            mainContent.querySelectorAll('.train.departing').forEach(div => div.remove());
+            placedDepartingTrains = {};
+
+            // Clear the per-WG `status` field (currently only "Secured") so
+            // a replay doesn't carry secured-state across runs.
+            for (const tId in trains) {
+                const t = trains[tId];
+                if (!t || !t.wagonGroups) continue;
+                for (const wg of t.wagonGroups) delete wg.status;
+            }
+
+            // Restore the passage track to "available" / green.
+            passageState = { available: true, usedByTrainId: null };
+            updatePassageUI();
+
+            // Restore the exit gate to "available" / green.
+            exitGateState = { available: true, usedByOutboundTrainId: null };
+            updateExitGateUI();
+
+            // Clear per-train replay state so a fresh run starts from scratch.
+            for (const tId in trains) {
+                trains[tId].queueState = 'waiting';
+                trains[tId].driveStart = null;
+                trains[tId].driveEnd = null;
+                trains[tId].activeActivities = [];
+            }
+
+            // Wipe the worker↔activity bookkeeping too.
+            activityWorkers = {};
+            activeActivityIds = new Set();
+
+            // Return any workers / shunt locos that were teleported onto a track back into their grid.
+            document.querySelectorAll('.worker-icon[data-teleported="1"]').forEach(el => {
+                const id = el.id.replace(/^worker-/, '').replace(/^shuntloco-/, '');
+                teleportWorkerBackToGrid(id);
+            });
+
+            // Reset every worker / loco status marker back to Idle
+            document.querySelectorAll('.worker-icon .worker-status').forEach(el => {
+                el.textContent = 'Idle';
+                el.className = 'worker-status status-Idle';
+            });
+            document.querySelectorAll('.worker-icon').forEach(el => {
+                delete el.dataset.state;
+            });
+
+            simNowMs = simStartTime ? simStartTime.getTime() : 0;
+        }
+    </script>
+</body>
+</html>

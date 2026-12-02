@@ -225,6 +225,11 @@ namespace WienerNeustadtSimulation.Models
             CheckAndTriggerCommencement(arrivalTime);
         }
 
+        // Fire commencement when nothing has to travel to the work site, e.g. a
+        // DAC coupling (0 workers, no loco). Called by ResourceCU right after
+        // allocation; without it such an activity would never start.
+        public void TriggerIfNoResourcesTravel(DateTime now) => CheckAndTriggerCommencement(now);
+
         // Check if all resources arrived and trigger commencement
         private void CheckAndTriggerCommencement(DateTime currentTime)
         {

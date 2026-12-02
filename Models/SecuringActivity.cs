@@ -6,17 +6,12 @@ namespace WienerNeustadtSimulation.Models
 {
     public class SecuringActivity : Activity
     {
-        // Fixed hands-on securing time — applying the parking / handbrake to
-        // hold the cut on the classification track so it can't roll. It is ONE
-        // securing operation regardless of how many wagon groups are in the cut,
-        // so the duration is fixed (NOT length-scaled) and only scaled by the
-        // worker's Securing-skill multiplier. ~2 min: lighter than a coupling,
-        // which additionally connects the inter-vehicle screw coupler + air
-        // hoses. See [34] in Other files/Documentation.txt for the rationale
-        // and sources.
-        private const double FIXED_SECONDS = 120.0;
-
-        public override int RequiredWorkers => 1;
+        // Securing the cut on the classification track: ONE operation
+        // regardless of cut length, scaled by the worker's Securing-skill
+        // multiplier. Brake shoes, 120 s (ASSUMPTION) [4]; DAC 5 with remote
+        // parking brake: ~0 s, no worker [5].
+        // Values in Models/ProcessTimes.cs.
+        public override int RequiredWorkers => ProcessTimes.SecuringWorkers;
         public override bool RequiresLocomotive => false;
         public override double BaseSecondsPerMeter => 0;  // duration is fixed, not length-based
 
@@ -48,7 +43,10 @@ namespace WienerNeustadtSimulation.Models
                     modifiers.Add(workerMultipliers[workerId]);
 
             AverageWorkerMultiplier = modifiers.Count > 0 ? modifiers.Average() : 1.0;
-            CalculatedDuration = TimeSpan.FromSeconds(FIXED_SECONDS * AverageWorkerMultiplier.Value);
+            // Stochastic mode: × MANUAL factor, keyed by the cut's first wagon
+            // group (EntityId is "wg1+wg2+…") for CRN. Deterministic: unchanged.
+            double seconds = ProcessTimes.Sample(ProcessKey.SECURING, ProcessTimes.SecuringS, EntityId.Split('+')[0]);
+            CalculatedDuration = TimeSpan.FromSeconds(seconds * AverageWorkerMultiplier.Value);
             return CalculatedDuration.Value;
         }
 

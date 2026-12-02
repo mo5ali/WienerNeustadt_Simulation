@@ -6,17 +6,12 @@ namespace WienerNeustadtSimulation.Models
 {
     public class CouplingActivity : Activity
     {
-        // Fixed hands-on coupling time — coupling the incoming cut to the
-        // standing rake at the single interface: connect the hook-and-screw
-        // link and the air/brake hoses between the two vehicles. This is ONE
-        // physical coupling regardless of how many wagon groups are in the cut,
-        // so the duration is fixed (NOT length-scaled) and only scaled by the
-        // worker's Coupling-skill multiplier. ~4 min matches the reported
-        // 3-5 min for a manual European screw coupling (DAC trials benchmark
-        // manual at 4-6 min). See [34] in Other files/Documentation.txt.
-        private const double FIXED_SECONDS = 240.0;
-
-        public override int RequiredWorkers => 1;
+        // Hands-on coupling of the incoming cut to the standing rake: ONE
+        // coupling regardless of cut length, scaled by the worker's
+        // Coupling-skill multiplier. Screw coupling 35 s (30–40 s [1]);
+        // DAC 4: ~3 s, no worker [1].
+        // Values in Models/ProcessTimes.cs.
+        public override int RequiredWorkers => ProcessTimes.CouplingWorkers;
         public override bool RequiresLocomotive => false;
         public override double BaseSecondsPerMeter => 0;  // duration is fixed, not length-based
 
@@ -58,7 +53,10 @@ namespace WienerNeustadtSimulation.Models
                     modifiers.Add(workerMultipliers[workerId]);
 
             AverageWorkerMultiplier = modifiers.Count > 0 ? modifiers.Average() : 1.0;
-            CalculatedDuration = TimeSpan.FromSeconds(FIXED_SECONDS * AverageWorkerMultiplier.Value);
+            // Stochastic mode: screw Uniform(30, 40 s) [1] or DAC Tri(2.7, 2.8,
+            // 3.5 s) [1], keyed by the cut's first wagon group (CRN).
+            double seconds = ProcessTimes.Sample(ProcessKey.COUPLING, ProcessTimes.CouplingS, EntityId.Split('+')[0]);
+            CalculatedDuration = TimeSpan.FromSeconds(seconds * AverageWorkerMultiplier.Value);
             return CalculatedDuration.Value;
         }
 

@@ -94,7 +94,10 @@ namespace WienerNeustadtSimulation.Models
                 : FALLBACK_DISTANCE_M;
             double distanceSeconds = (distance / TRAIN_SPEED_M_PER_MIN) * 60.0;
             double lengthSeconds = _trainLength * LENGTH_PENALTY_S_PER_M;
-            return TimeSpan.FromSeconds(distanceSeconds + lengthSeconds);
+            // Stochastic mode: × DRIVE factor, keyed by the inbound train id
+            // (CRN). Deterministic mode: unchanged. See ProcessTimes.Sample.
+            return TimeSpan.FromSeconds(
+                ProcessTimes.Sample(ProcessKey.ARRIVAL_DRIVE, distanceSeconds + lengthSeconds, EntityId));
         }
     }
 }

@@ -65,7 +65,8 @@ namespace WienerNeustadtSimulation.Models
             string area,
             string controlUnit,
             DateTime requestedAt,
-            double trainLength = 0)
+            double trainLength = 0,
+            string? randomKey = null)
             : base(
                 activityType: "DepartureDrive",
                 entityId: trainId,
@@ -77,7 +78,13 @@ namespace WienerNeustadtSimulation.Models
         {
             _trackId = trackId;
             _trainLength = trainLength;
+            _randomKey = randomKey ?? trainId;
         }
+
+        // Key for the random draw (CRN): the outbound train's first wagon group,
+        // because the OBT id contains its creation time and differs between
+        // scenarios. Falls back to the train id.
+        private readonly string _randomKey;
 
         /// <summary>
         /// duration_seconds
@@ -91,7 +98,9 @@ namespace WienerNeustadtSimulation.Models
                 : FALLBACK_DISTANCE_M;
             double distanceSeconds = (distance / TRAIN_SPEED_M_PER_MIN) * 60.0;
             double lengthSeconds = _trainLength * LENGTH_PENALTY_S_PER_M;
-            return TimeSpan.FromSeconds(distanceSeconds + lengthSeconds);
+            // Stochastic mode: × DRIVE factor (CRN key = first WG of the OBT).
+            return TimeSpan.FromSeconds(
+                ProcessTimes.Sample(ProcessKey.DEPARTURE_DRIVE, distanceSeconds + lengthSeconds, _randomKey));
         }
     }
 }

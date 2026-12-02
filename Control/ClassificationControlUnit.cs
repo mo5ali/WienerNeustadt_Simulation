@@ -60,6 +60,11 @@ namespace WienerNeustadtSimulation.Control
         // track already committed to an outbound train.
         public event Action<string, string>? DestinationCommittedToOutbound;
 
+        // Fired when an outbound train has departed and its classification track
+        // is free (unreserved, empty) again. ArrivalCU listens to this to start
+        // residual push-offs for wagon groups waiting on arrival tracks.
+        public event Action<string>? ClassificationTrackFreed;
+
         private const double MIN_TRAIN_LENGTH = 100.0;
 
         public ClassificationControlUnit(
@@ -278,7 +283,7 @@ namespace WienerNeustadtSimulation.Control
             // Sets CommencedAt and emits the canonical ActivityEvent Started row.
             activity.MarkCommenced(_engine.Now);
 
-            Console.WriteLine($"{_engine.Now:dd/MM/yyyy-HH:mm:ss.ff} | ClassifCU: Commence '{activity.ActivityId}' [length={activity.EntityLength:F0}m base={activity.BaseSecondsPerMeter:F0}s/m avgMult={activity.AverageWorkerMultiplier:F2} -> duration={duration.TotalSeconds:F0}s]");
+            Console.WriteLine($"{_engine.Now:dd/MM/yyyy-HH:mm:ss.ff} | ClassifCU: Commence '{activity.ActivityId}' [length={activity.EntityLength:F0}m workers={activity.RequiredWorkers} avgMult={activity.AverageWorkerMultiplier:F2} -> duration={duration.TotalSeconds:F0}s]");
             // One Started badge per member WG so the visualizer lights up the
             // whole cut.
             foreach (var wg in cut)
@@ -423,6 +428,13 @@ namespace WienerNeustadtSimulation.Control
 
         // ─── Outbound Train Preparation (OBTP) ─────────────────────────────────
 
+        // Random-number key (common random numbers) for OBTP and departure of
+        // an outbound train: its FIRST wagon group, i.e. the group that started
+        // the rake. The OBT id contains its creation time, which differs between
+        // scenarios, so it would break the synchronisation.
+        private static string RandomKeyFor(OutboundTrain train) =>
+            train.WagonGroups.Count > 0 ? "OBT:" + train.WagonGroups[0].Id : train.Id;
+
         private void RequestOutboundTrainPreparation(OutboundTrain train, DateTime time)
         {
             var activityIdPreview = $"Act_OBTP_{train.Id}_{time:HHmmss}_{train.CurrentTrackId}";
@@ -436,7 +448,9 @@ namespace WienerNeustadtSimulation.Control
                 train.CurrentTrackId,
                 "Classification",
                 "ClassificationCU",
-                time
+                time,
+                wagonCount: train.TotalWagonCount,
+                randomKey: RandomKeyFor(train)
             );
 
             obtpActivity.OnReadyToCommence = (act) => CommenceOutboundTrainPreparation(train, (OutboundTrainPreparationActivity)act);
@@ -444,7 +458,7 @@ namespace WienerNeustadtSimulation.Control
 
             _resourceControl.SubmitRequest(new ResourceRequest(
                 obtpActivity,
-                2,  // 2 workers
+                obtpActivity.RequiredWorkers,  // 2 workers
                 false,  // no shunting loco
                 time,
                 $"Req_{obtpActivity.ActivityId}"
@@ -465,7 +479,7 @@ namespace WienerNeustadtSimulation.Control
 
             activity.MarkCommenced(_engine.Now);
 
-            Console.WriteLine($"{_engine.Now:dd/MM/yyyy-HH:mm:ss.ff} | ClassifCU: Commence '{activity.ActivityId}' [length={activity.EntityLength:F1}m base={activity.BaseSecondsPerMeter:F1}s/m avgMult={activity.AverageWorkerMultiplier:F2} -> duration={duration.TotalSeconds:F0}s]");
+            Console.WriteLine($"{_engine.Now:dd/MM/yyyy-HH:mm:ss.ff} | ClassifCU: Commence '{activity.ActivityId}' [length={activity.EntityLength:F1}m wagons={activity.WagonCount} avgMult={activity.AverageWorkerMultiplier:F2} -> duration={duration.TotalSeconds:F0}s]");
             SimulationLogger.Instance.LogTrainEvent(train.Id, "OBTPStarted", _engine.Now);
 
             _engine.Schedule(
@@ -504,7 +518,8 @@ namespace WienerNeustadtSimulation.Control
                 "Exit",
                 "ClassificationCU",
                 time,
-                trainLength: train.TotalLength
+                trainLength: train.TotalLength,
+                randomKey: RandomKeyFor(train)
             );
 
             depdActivity.OnReadyToCommence = (act) => CommenceDepartureDrive(train, (DepartureDriveActivity)act);
@@ -569,8 +584,13 @@ namespace WienerNeustadtSimulation.Control
 
             if (train.LocomotiveId != null)
             {
+                // Train loco (TL…) → ResourceCU now routes it back to the
+                // train-loco pool (bug fix Dec 2026, see ReturnLoco).
                 _resourceControl.ReturnLoco(train.LocomotiveId);
             }
+
+            if (track != null)
+                ClassificationTrackFreed?.Invoke(train.CurrentTrackId);
         }
 
         // ─── Request Queue Processing ──────────────────────────────────────────
@@ -590,4 +610,4 @@ namespace WienerNeustadtSimulation.Control
             }
         }
     }
-}
+}

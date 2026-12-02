@@ -254,6 +254,11 @@ namespace WienerNeustadtSimulation.Control
                 );
             }
 
+            // Nothing travels (0 workers, no loco / train loco to bring), so
+            // there will be no arrival event: commence right away.
+            if (allocatedWorkers.Count == 0 && allocatedLocos.Count == 0 && allocatedTrainLocos.Count == 0)
+                activity.TriggerIfNoResourcesTravel(_engine.Now);
+
             return true;
         }
 
@@ -359,7 +364,7 @@ namespace WienerNeustadtSimulation.Control
                 if (locoIds.Count > 0)
                 {
                     // Check if train locomotives (start with "TL")
-                    var trainLocos = locoIds.Where(id => id.StartsWith("TL")).ToList();
+                    var trainLocos = locoIds.Where(IsTrainLoco).ToList();
                     var shuntingLocos = locoIds.Except(trainLocos).ToList();
 
                     if (trainLocos.Any())
@@ -489,6 +494,21 @@ namespace WienerNeustadtSimulation.Control
         /// </summary>
         public void ReturnLoco(string locoId)
         {
+            // BUG FIX (Dec 2026): a departing outbound train hands back its TRAIN
+            // loco (TL001–TL100, allocated by OBTP from _availableTrainLocoIds).
+            // It used to be added to _availableLocoIds — the SHUNTING pool — which
+            // inflated shunting capacity (ITP / push-off ran on train locos) and
+            // slowly drained the train-loco pool, starving OBTP from mid-January.
+            // Route train locos back to their own pool; shunting locos as before.
+            if (IsTrainLoco(locoId))
+            {
+                _availableTrainLocoIds.Add(locoId);
+                Console.WriteLine($"{_engine.Now:dd/MM/yyyy-HH:mm:ss.ff} | ResourceCU: {locoId} returned to train-loco pool");
+                SimulationLogger.Instance.LogWorkerEvent(locoId, "Returned", _engine.Now);
+                ProcessQueue();
+                return;
+            }
+
             _availableLocoIds.Add(locoId);
             Console.WriteLine($"{_engine.Now:dd/MM/yyyy-HH:mm:ss.ff} | ResourceCU: {locoId} returned to pool");
             SimulationLogger.Instance.LogWorkerEvent(locoId, "Returned", _engine.Now);
@@ -534,6 +554,11 @@ namespace WienerNeustadtSimulation.Control
         }
 
         // ─── Utility ───────────────────────────────────────────────────────────
+
+        // Train locos are created as TL001–TL100 in the constructor; shunting
+        // locos come from ResourcePool.json (SL…). One place for the test.
+        private static bool IsTrainLoco(string locoId) =>
+            locoId.StartsWith("TL", StringComparison.Ordinal);
 
         // Does this worker match the activity's yard area? Returns true if:
         //   - the activity has no area requirement (null/empty), OR
